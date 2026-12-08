@@ -384,7 +384,6 @@ jobs:
 
               freeifaddrs(ifap);
               if (out_has_foreign_utun) *out_has_foreign_utun = has_utun;
-              if (!has_utun) return 0;
 
               const char *chosen = NULL;
               if (!prefer_v6) {
@@ -397,7 +396,14 @@ jobs:
                   else if (best_en[0]) chosen = best_en;
                   else if (best_cell[0]) chosen = best_cell;
               }
-              return chosen ? if_nametoindex(chosen) : 0;
+              unsigned int idx = chosen ? if_nametoindex(chosen) : 0;
+              static unsigned int bbd_if_logged = 0;
+              if (idx != bbd_if_logged) {
+                  bbd_if_logged = idx;
+                  LOG(LOG_S, "bbd: uplink=%s idx=%u utun=%d\n",
+                      chosen ? chosen : "-", idx, has_utun);
+              }
+              return idx;
           }
 
           static size_t bbd_dns_skip_name(const uint8_t *buf, size_t len, size_t off) {
@@ -581,11 +587,11 @@ jobs:
                       return -1;
                   }
                   const char *bbd_direct = getenv("BYEBYEDPI_DIRECT_DNS");
-                  if (bbd_direct && bbd_direct[0] == '1') {
+                  if (!(bbd_direct && bbd_direct[0] == '0')) {
                       int bbd_utun = 0;
                       unsigned int bbd_if = bbd_uplink_ifindex(0, &bbd_utun);
-                      if (bbd_utun && bbd_if > 0) {
-                          return bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6);
+                      if (bbd_if > 0 && bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6) == 0) {
+                          return 0;
                       }
                   }
               }
@@ -605,12 +611,12 @@ jobs:
           bound_if_snippet = f"""
           #ifdef __APPLE__
               {{
-                  const char *bbd_bind_uplink = getenv("BYEBYEDPI_BIND_UPLINK");
+                  const char *bbd_bind_off = getenv("BYEBYEDPI_BIND_UPLINK");
                   int bbd_utun = 0;
                   int bbd_fam = ({fam_expr});
                   int bbd_prefer_v6 = (bbd_fam == AF_INET6 && !IN6_IS_ADDR_V4MAPPED(&dst->in6.sin6_addr)) ? 1 : 0;
-                  unsigned int bbd_if = (bbd_bind_uplink && bbd_bind_uplink[0] == '1') ? bbd_uplink_ifindex(bbd_prefer_v6, &bbd_utun) : 0;
-                  if (bbd_utun && bbd_if > 0) {{
+                  unsigned int bbd_if = (bbd_bind_off && bbd_bind_off[0] == '0') ? 0 : bbd_uplink_ifindex(bbd_prefer_v6, &bbd_utun);
+                  if (bbd_if > 0) {{
                       if (bbd_fam == AF_INET) {{
                           setsockopt({fd_var}, IPPROTO_IP, IP_BOUND_IF, &bbd_if, sizeof(bbd_if));
                       }} else if (bbd_fam == AF_INET6) {{
@@ -1061,8 +1067,8 @@ jobs:
                 base:
                   PRODUCT_NAME: ByeByeDPITunnel
                   PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.vpn.tunnel
-                  MARKETING_VERSION: "1.8.3"
-                  CURRENT_PROJECT_VERSION: "5"
+                  MARKETING_VERSION: "1.8.4"
+                  CURRENT_PROJECT_VERSION: "6"
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1"
                   SKIP_INSTALL: YES
@@ -1101,8 +1107,8 @@ jobs:
                 base:
                   PRODUCT_NAME: ByeByeDPI
                   PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.vpn
-                  MARKETING_VERSION: "1.8.3"
-                  CURRENT_PROJECT_VERSION: "5"
+                  MARKETING_VERSION: "1.8.4"
+                  CURRENT_PROJECT_VERSION: "6"
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1"
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -1137,8 +1143,8 @@ jobs:
                 base:
                   PRODUCT_NAME: ByeByeDPI
                   PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.proxy
-                  MARKETING_VERSION: "1.8.3"
-                  CURRENT_PROJECT_VERSION: "5"
+                  MARKETING_VERSION: "1.8.4"
+                  CURRENT_PROJECT_VERSION: "6"
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1"
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
