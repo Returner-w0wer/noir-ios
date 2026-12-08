@@ -29,19 +29,17 @@ struct ByeByeDPIApp: App {
 // MARK: - Theme Palette (Material Charcoal + Mint Cyan #88D1D7)
 
 private enum BBDTheme {
-    static let bg           = Color(hex: 0x111415)
-    static let bgElevated   = Color(hex: 0x181D1E)
-    static let surface      = Color(hex: 0x1C2122)
-    static let surfaceHi    = Color(hex: 0x242A2C)
-    static let dialog       = Color(hex: 0x1E2425)
-    static let accent       = Color(hex: 0x88D1D7)
-    static let accentDark   = Color(hex: 0x16383B)
-    static let textPrimary  = Color(hex: 0xE5E9EA)
+    static let bg            = Color(hex: 0x111415)
+    static let bgElevated    = Color(hex: 0x181D1E)
+    static let surface       = Color(hex: 0x1C2122)
+    static let surfaceHi     = Color(hex: 0x242A2C)
+    static let dialog        = Color(hex: 0x1E2425)
+    static let accent        = Color(hex: 0x88D1D7)
+    static let textPrimary   = Color(hex: 0xE5E9EA)
     static let textSecondary = Color(hex: 0x91999B)
-    static let textMuted    = Color(hex: 0x5E6668)
-    static let divider      = Color.white.opacity(0.08)
-    static let danger       = Color(hex: 0xE57373)
-    static let success      = Color(hex: 0x81C784)
+    static let textMuted     = Color(hex: 0x5E6668)
+    static let divider       = Color.white.opacity(0.08)
+    static let danger        = Color(hex: 0xE57373)
 }
 
 // MARK: - Models & Constants
@@ -121,6 +119,7 @@ struct StrategyTestItem: Identifiable, Hashable {
     let id = UUID()
     let index: Int
     let strategy: String
+    var effectiveStrategy: String? = nil
     var successCount: Int
     var totalCount: Int
     var avgLatencyMs: Int
@@ -233,7 +232,7 @@ private enum DefaultPresets {
     ]
 }
 
-// MARK: - Command-line Tokenizer & iOS Compatibility Helper
+// MARK: - Command-line Tokenizer & Darwin/iOS Sanitizer
 
 enum CommandLineParser {
     static func tokenize(_ input: String) -> [String] {
@@ -279,27 +278,59 @@ enum CommandLineParser {
         return tokens
     }
 
-    static func sanitizeForIOS(_ tokens: [String]) -> [String] {
-        // -Y (--drop-sack), -S (--md5sig), -F (--tfo) can fail on Darwin BSD sockets
-        let unsupportedFlags: Set<String> = ["-Y", "--drop-sack", "-S", "--md5sig", "-F", "--tfo"]
-        return tokens.filter { !unsupportedFlags.contains($0) }
+    static func sanitizeTokens(_ tokens: [String], stripFakeAndUDP: Bool) -> [String] {
+        let linuxOnlyFlags: Set<String> = ["-Y", "--drop-sack", "-S", "--md5sig", "-F", "--tfo"]
+        var result: [String] = []
+        var i = 0
+
+        while i < tokens.count {
+            let tok = tokens[i]
+            if linuxOnlyFlags.contains(tok) {
+                i += 1
+                continue
+            }
+            if stripFakeAndUDP {
+                if tok == "-Ku" || tok == "--proto=u" || tok == "--proto=udp" {
+                    i += 1
+                    continue
+                }
+                if tok == "-n" || tok == "--tls-sni" || tok == "-t" || tok == "-a" || tok == "-V" || tok == "-f" || tok == "-T" || tok == "-q" {
+                    i += 2
+                    continue
+                }
+                if tok.hasPrefix("-V") || tok.hasPrefix("-a") || tok.hasPrefix("-t") || tok.hasPrefix("-n") || tok.hasPrefix("-f") || tok.hasPrefix("-T") || tok.hasPrefix("-q") {
+                    i += 1
+                    continue
+                }
+            }
+            result.append(tok)
+            i += 1
+        }
+
+        while result.first == "-An" {
+            result.removeFirst()
+        }
+
+        var cleaned: [String] = []
+        for tok in result {
+            if tok == "-An", let last = cleaned.last, (last.hasPrefix("-b") || last == "-An") {
+                continue
+            }
+            cleaned.append(tok)
+        }
+        return cleaned
     }
 
     static func buildArgs(
         listenIP: String,
         port: Int,
         strategy: String,
-        ipv6: Bool,
         filterMode: FilterMode,
         enabledDomains: [String],
-        sanitizeDarwinFlags: Bool,
-        isTunnelMode: Bool
+        sanitizeDarwinBasic: Bool,
+        stripFakeAndUDP: Bool
     ) -> [String] {
         var args: [String] = ["-i", listenIP, "-p", "\(port)"]
-
-        if !ipv6 && !isTunnelMode {
-            args.append(contentsOf: ["-I", "0.0.0.0"])
-        }
 
         if filterMode == .blacklist && !enabledDomains.isEmpty {
             let slds = extractSLDs(from: enabledDomains).joined(separator: " ")
@@ -315,8 +346,8 @@ enum CommandLineParser {
         }
 
         var stratTokens = tokenize(strategy)
-        if sanitizeDarwinFlags {
-            stratTokens = sanitizeForIOS(stratTokens)
+        if sanitizeDarwinBasic || stripFakeAndUDP {
+            stratTokens = sanitizeTokens(stratTokens, stripFakeAndUDP: stripFakeAndUDP)
         }
         args.append(contentsOf: stratTokens)
         return args
@@ -411,7 +442,25 @@ private extension Data {
     }
 }
 
-// MARK: - ByeDPI Engine Wrapper
+// MARK: - Thread-safe ByeDPI Engine Wrapper
+
+private final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: String?
+
+    var value: String? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            storage = newValue
+            lock.unlock()
+        }
+    }
+}
 
 enum ByeDPIBridge {
     static func start(args: [String], onError: @escaping @Sendable (String) -> Void) {
@@ -431,6 +480,85 @@ enum ByeDPIBridge {
         if force {
             _ = ByeDPI.forceStop()
         }
+    }
+
+    static func startWithFallback(
+        listenIP: String,
+        port: Int,
+        strategy: String,
+        filterMode: FilterMode,
+        enabledDomains: [String],
+        compatEnabled: Bool
+    ) async -> (error: String?, adaptedCommand: String?) {
+        // Phase 1: exact (or basic-sanitized)
+        let firstArgs = CommandLineParser.buildArgs(
+            listenIP: listenIP,
+            port: port,
+            strategy: strategy,
+            filterMode: filterMode,
+            enabledDomains: enabledDomains,
+            sanitizeDarwinBasic: compatEnabled,
+            stripFakeAndUDP: false
+        )
+
+        var err = await attemptStart(args: firstArgs)
+        if err == nil {
+            return (nil, nil)
+        }
+
+        // If already running / busy (-1), cleanly stop and wait before retrying
+        if let e = err, e.contains("-1") {
+            stop(force: false)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            err = await attemptStart(args: firstArgs)
+            if err == nil { return (nil, nil) }
+
+            stop(force: true)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            err = await attemptStart(args: firstArgs)
+            if err == nil { return (nil, nil) }
+        }
+
+        // If argument/socket rejection (-2) or still failing and iOS compatibility fallback is ON, strip Darwin-incompatible fake/UDP flags
+        if compatEnabled, let e = err, (e.contains("-2") || e.contains("-1")) {
+            stop(force: false)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+
+            let adaptedArgs = CommandLineParser.buildArgs(
+                listenIP: listenIP,
+                port: port,
+                strategy: strategy,
+                filterMode: filterMode,
+                enabledDomains: enabledDomains,
+                sanitizeDarwinBasic: true,
+                stripFakeAndUDP: true
+            )
+            var err2 = await attemptStart(args: adaptedArgs)
+            if let e2 = err2, e2.contains("-1") {
+                stop(force: true)
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                err2 = await attemptStart(args: adaptedArgs)
+            }
+            if err2 == nil {
+                let adaptedTokens = CommandLineParser.sanitizeTokens(
+                    CommandLineParser.tokenize(strategy),
+                    stripFakeAndUDP: true
+                )
+                return (nil, adaptedTokens.joined(separator: " "))
+            }
+            return (err2, nil)
+        }
+
+        return (err, nil)
+    }
+
+    private static func attemptStart(args: [String]) async -> String? {
+        let box = ErrorBox()
+        start(args: args) { err in
+            box.value = err
+        }
+        try? await Task.sleep(nanoseconds: 280_000_000)
+        return box.value
     }
 }
 
@@ -461,7 +589,6 @@ final class AppStore: ObservableObject {
     @Published var useCommandLine: Bool = true { didSet { persist() } }
     @Published var commandLineArgs: String = DefaultPresets.strategies[0] { didSet { persist() } }
 
-    // Standard GUI Editor fields (active when useCommandLine == false)
     @Published var stdSplitPos: String = "1+s" { didSet { syncStdToCLIIfNeeded() } }
     @Published var stdDisorderPos: String = "2+s" { didSet { syncStdToCLIIfNeeded() } }
     @Published var stdOobPos: String = "1" { didSet { syncStdToCLIIfNeeded() } }
@@ -476,7 +603,6 @@ final class AppStore: ObservableObject {
 
     @Published var domainLists: [DomainListGroup] = DefaultPresets.domainLists { didSet { persist() } }
 
-    // Tester settings
     @Published var testDelaySec: Int = 1 { didSet { persist() } }
     @Published var testRequestsPerDomain: Int = 1 { didSet { persist() } }
     @Published var testMaxParallel: Int = 20 { didSet { persist() } }
@@ -485,20 +611,18 @@ final class AppStore: ObservableObject {
     @Published var useCustomTestStrategies: Bool = false { didSet { persist() } }
     @Published var customTestStrategiesText: String = DefaultPresets.strategies.joined(separator: "\n") { didSet { persist() } }
 
-    // Runtime state
     @Published var isConnected: Bool = false
     @Published var isTransitioning: Bool = false
     @Published var statusMessage: String? = nil
     @Published var isKeepaliveRunning: Bool = false
+    @Published var lastDiagnosticLog: String = ""
 
-    // Tester runtime
     @Published var isTesting: Bool = false
     @Published var testProgress: Double = 0
     @Published var testCurrentIndex: Int = 0
     @Published var testTotalCount: Int = 0
     @Published var testResults: [StrategyTestItem] = []
 
-    // UI Alerts & Sheets
     @Published var bannerNotice: String? = nil
 
     private let keepalive = SilentAudioKeepalive()
@@ -520,7 +644,7 @@ final class AppStore: ObservableObject {
 
     var preferredScheme: ColorScheme? {
         switch theme {
-        case .system: return .dark // Match Android ByeByeDPI dark aesthetic by default
+        case .system: return .dark
         case .dark:   return .dark
         case .light:  return .light
         }
@@ -575,8 +699,7 @@ final class AppStore: ObservableObject {
 
     func toggleConnection() async {
         guard !isTransitioning && !isTesting else { return }
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         if isConnected {
             await disconnect()
@@ -594,9 +717,8 @@ final class AppStore: ObservableObject {
             #if HAS_PACKET_TUNNEL
             await startVPNTunnel()
             #else
-            // Free Apple ID build fallback notice + auto-offer Proxy mode
             isTransitioning = false
-            showBanner("Режим VPN требует сертификат NetworkExtension. Переключи «Режим → Proxy» в Настройках или установи VPN-сборку.")
+            showBanner("Режим VPN требует сертификат NetworkExtension. Переключи «Режим → Proxy» в Настройках.")
             #endif
         } else {
             await startLocalProxy()
@@ -619,53 +741,34 @@ final class AppStore: ObservableObject {
             ByeDPIBridge.stop(force: false)
             keepalive.stop()
             isKeepaliveRunning = false
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             isConnected = false
             isTransitioning = false
         }
     }
 
     private func startLocalProxy() async {
-        let args = CommandLineParser.buildArgs(
+        let outcome = await ByeDPIBridge.startWithFallback(
             listenIP: listenIP,
             port: port,
             strategy: commandLineArgs,
-            ipv6: ipv6Enabled,
             filterMode: filterMode,
             enabledDomains: enabledDomains,
-            sanitizeDarwinFlags: iOSCompatFallback,
-            isTunnelMode: false
+            compatEnabled: iOSCompatFallback
         )
 
-        var errorText: String? = nil
-        ByeDPIBridge.start(args: args) { err in
-            errorText = err
+        if let err = outcome.error {
+            isConnected = false
+            isTransitioning = false
+            lastDiagnosticLog = "Error: \(err)\nArgs: \(commandLineArgs)"
+            showBanner("Ошибка ByeDPI: \(err). Для Proxy-режима с бесплатным Apple ID используй порт \(port).")
+            return
         }
 
-        try? await Task.sleep(nanoseconds: 220_000_000)
-        if let err = errorText {
-            ByeDPIBridge.stop(force: true)
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            // Retry with Darwin sanitized flags
-            let safeArgs = CommandLineParser.buildArgs(
-                listenIP: listenIP,
-                port: port,
-                strategy: commandLineArgs,
-                ipv6: ipv6Enabled,
-                filterMode: filterMode,
-                enabledDomains: enabledDomains,
-                sanitizeDarwinFlags: true,
-                isTunnelMode: false
-            )
-            var retryErr: String? = nil
-            ByeDPIBridge.start(args: safeArgs) { e in retryErr = e }
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            if let retryErr {
-                isConnected = false
-                isTransitioning = false
-                showBanner("Ошибка запуска ByeDPI: \(retryErr) (\(err))")
-                return
-            }
+        if let adapted = outcome.adaptedCommand {
+            lastDiagnosticLog = "Adapted for iOS: \(adapted)"
+        } else {
+            lastDiagnosticLog = "Started: \(commandLineArgs)"
         }
 
         if autoStartBackground {
@@ -687,7 +790,7 @@ final class AppStore: ObservableObject {
             observeVPNStatus(manager)
             syncVPNState(manager.connection.status)
         } catch {
-            // Ignored on first launch before saving config
+            // Ignored before profile exists
         }
     }
 
@@ -711,9 +814,7 @@ final class AppStore: ObservableObject {
         case .connected:
             isConnected = true
             isTransitioning = false
-        case .connecting, .reasserting:
-            isTransitioning = true
-        case .disconnecting:
+        case .connecting, .reasserting, .disconnecting:
             isTransitioning = true
         case .disconnected, .invalid:
             isConnected = false
@@ -761,12 +862,12 @@ final class AppStore: ObservableObject {
         } catch {
             isConnected = false
             isTransitioning = false
-            showBanner("Не удалось запустить VPN-туннель: \(error.localizedDescription)")
+            showBanner("VPN недоступен (бесплатный профиль вырезает NetworkExtension). Переключи Режим → Proxy.")
         }
     }
     #endif
 
-    // MARK: - Strategy Tester (Real SOCKS5 Testing via ByeDPI C Core)
+    // MARK: - Strategy Tester
 
     func toggleTesting() {
         if isTesting {
@@ -779,7 +880,7 @@ final class AppStore: ObservableObject {
     func stopTesting() {
         testerTask?.cancel()
         testerTask = nil
-        ByeDPIBridge.stop(force: true)
+        ByeDPIBridge.stop(force: false)
         isTesting = false
     }
 
@@ -807,10 +908,10 @@ final class AppStore: ObservableObject {
         testProgress = 0
         isTesting = true
 
-        let testPort = port == 1080 ? 11080 : (port + 1)
+        let baseTestPort = port == 1080 ? 11080 : (port + 1)
         let reqPerDomain = max(1, testRequestsPerDomain)
         let timeoutSec = TimeInterval(max(2, testTimeoutSec))
-        let delayNs = UInt64(max(0, testDelaySec)) * 350_000_000
+        let delayNs = UInt64(max(0, testDelaySec)) * 300_000_000
         let maxParallel = max(1, min(32, testMaxParallel))
         let compatFallback = iOSCompatFallback
 
@@ -820,29 +921,22 @@ final class AppStore: ObservableObject {
                 testCurrentIndex = idx + 1
                 testProgress = Double(idx) / Double(max(1, candidates.count))
 
-                ByeDPIBridge.stop(force: true)
-                try? await Task.sleep(nanoseconds: 140_000_000)
-
-                let args = CommandLineParser.buildArgs(
+                let currentTestPort = baseTestPort + (idx % 20)
+                let startOutcome = await ByeDPIBridge.startWithFallback(
                     listenIP: "127.0.0.1",
-                    port: testPort,
+                    port: currentTestPort,
                     strategy: strat,
-                    ipv6: false,
                     filterMode: .none,
                     enabledDomains: [],
-                    sanitizeDarwinFlags: compatFallback,
-                    isTunnelMode: false
+                    compatEnabled: compatFallback
                 )
 
-                var startErr: String? = nil
-                ByeDPIBridge.start(args: args) { err in startErr = err }
-                try? await Task.sleep(nanoseconds: 180_000_000)
-
-                if let err = startErr {
+                if let err = startOutcome.error {
                     testResults.append(
                         StrategyTestItem(
                             index: idx + 1,
                             strategy: strat,
+                            effectiveStrategy: nil,
                             successCount: 0,
                             totalCount: domainsToTest.count * reqPerDomain,
                             avgLatencyMs: 0,
@@ -855,19 +949,23 @@ final class AppStore: ObservableObject {
                 let outcome = await Self.probeDomains(
                     domains: domainsToTest,
                     requestsPerDomain: reqPerDomain,
-                    proxyPort: testPort,
+                    proxyPort: currentTestPort,
                     timeout: timeoutSec,
                     maxConcurrent: maxParallel
                 )
+
+                ByeDPIBridge.stop(force: false)
+                try? await Task.sleep(nanoseconds: 300_000_000)
 
                 testResults.append(
                     StrategyTestItem(
                         index: idx + 1,
                         strategy: strat,
+                        effectiveStrategy: startOutcome.adaptedCommand,
                         successCount: outcome.success,
                         totalCount: outcome.total,
                         avgLatencyMs: outcome.avgMs,
-                        errorNote: nil
+                        errorNote: startOutcome.adaptedCommand != nil ? "Адаптирована под iOS" : nil
                     )
                 )
                 testResults.sort { lhs, rhs in
@@ -882,7 +980,8 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            ByeDPIBridge.stop(force: true)
+            ByeDPIBridge.stop(force: false)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             testProgress = 1.0
             isTesting = false
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1071,7 +1170,7 @@ final class AppStore: ObservableObject {
             bannerNotice = message
         }
         Task {
-            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             if bannerNotice == message {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     bannerNotice = nil
@@ -1248,7 +1347,7 @@ private struct SettingsDocument: FileDocument {
     }
 }
 
-// MARK: - Screenshot 1: Main Home Screen
+// MARK: - Home Screen
 
 private struct HomeScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -1263,7 +1362,6 @@ private struct HomeScreen: View {
             BBDTheme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top Bar adapted cleanly below iPhone 15 Dynamic Island
                 HStack {
                     Text("ByeByeDPI")
                         .font(.system(size: 22, weight: .regular))
@@ -1273,8 +1371,8 @@ private struct HomeScreen: View {
 
                     Menu {
                         Button {
-                            UIPasteboard.general.string = "\(store.listenIP):\(store.port)"
-                            store.showBanner("Адрес \(store.listenIP):\(store.port) скопирован")
+                            UIPasteboard.general.string = "\(store.listenIP):\(String(store.port))"
+                            store.showBanner("Адрес \(store.listenIP):\(String(store.port)) скопирован")
                         } label: {
                             Label("Копировать прокси", systemImage: "doc.on.doc")
                         }
@@ -1321,7 +1419,6 @@ private struct HomeScreen: View {
 
                 Spacer()
 
-                // Power Button Circle
                 VStack(spacing: 14) {
                     Button {
                         Task { await store.toggleConnection() }
@@ -1360,16 +1457,15 @@ private struct HomeScreen: View {
                         .foregroundStyle(store.isConnected ? BBDTheme.accent : BBDTheme.textSecondary)
                         .padding(.top, 6)
 
-                    Text("\(store.listenIP):\(store.port)")
+                    Text(verbatim: "\(store.listenIP):\(String(store.port))")
                         .font(.system(size: 14, weight: .regular))
                         .monospacedDigit()
                         .foregroundStyle(BBDTheme.textSecondary)
 
-                    // Strategy Pill directly under IP:Port
                     Button {
                         showStrategyPicker = true
                     } label: {
-                        Text(store.commandLineArgs)
+                        Text(verbatim: store.commandLineArgs)
                             .font(.system(size: 13, weight: .regular, design: .monospaced))
                             .foregroundStyle(BBDTheme.textPrimary.opacity(0.92))
                             .lineLimit(1)
@@ -1385,8 +1481,8 @@ private struct HomeScreen: View {
                     .buttonStyle(.plain)
                     .padding(.top, 4)
 
-                    if store.mode == .proxy && store.isConnected && store.isKeepaliveRunning {
-                        Text("Фоновый режим активен (Proxy)")
+                    if store.mode == .proxy && store.isConnected {
+                        Text(store.isKeepaliveRunning ? "SOCKS5 активен (фоновый keepalive)" : "SOCKS5 активен на устройстве")
                             .font(.system(size: 11, weight: .regular))
                             .foregroundStyle(BBDTheme.accent.opacity(0.85))
                     }
@@ -1394,7 +1490,6 @@ private struct HomeScreen: View {
 
                 Spacer()
 
-                // 2x2 Material You Grid
                 LazyVGrid(
                     columns: [
                         GridItem(.flexible(), spacing: 14),
@@ -1484,7 +1579,7 @@ private struct StrategyQuickPickerSheet: View {
                                                 .foregroundStyle(BBDTheme.accent)
                                         }
                                     }
-                                    Text(strat)
+                                    Text(verbatim: strat)
                                         .font(.system(size: 12, design: .monospaced))
                                         .foregroundStyle(BBDTheme.textSecondary)
                                         .multilineTextAlignment(.leading)
@@ -1518,7 +1613,7 @@ private struct StrategyQuickPickerSheet: View {
     }
 }
 
-// MARK: - Screenshot 2 & 10: Command-Line Editor
+// MARK: - Command-Line Editor
 
 private struct CommandLineEditorScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -1619,7 +1714,7 @@ private struct CommandLineEditorScreen: View {
                                                 .foregroundStyle(BBDTheme.accent)
                                         }
                                     }
-                                    Text(strat)
+                                    Text(verbatim: strat)
                                         .font(.system(size: 12, design: .monospaced))
                                         .foregroundStyle(BBDTheme.textSecondary)
                                         .lineLimit(3)
@@ -1652,7 +1747,7 @@ private struct CommandLineEditorScreen: View {
     }
 }
 
-// MARK: - Standard GUI Editor (when CLI mode is toggled OFF)
+// MARK: - Standard GUI Editor
 
 private struct StandardEditorScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -1677,7 +1772,7 @@ private struct StandardEditorScreen: View {
                             Text("Сгенерированная команда")
                                 .font(.system(size: 12))
                                 .foregroundStyle(BBDTheme.accent)
-                            Text(store.commandLineArgs)
+                            Text(verbatim: store.commandLineArgs)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(BBDTheme.textSecondary)
                         }
@@ -1711,7 +1806,7 @@ private struct StdField: View {
     }
 }
 
-// MARK: - Screenshots 3–9 & 11: Settings Screen
+// MARK: - Settings Screen
 
 private enum ActiveSettingsDialog: Identifiable {
     case language
@@ -1836,8 +1931,8 @@ private struct SettingsScreen: View {
                             textInput = store.listenIP
                             dialog = .listenIP
                         }
-                        SettingsRow(icon: "clock", title: "Порт", subtitle: "\(store.port)") {
-                            textInput = "\(store.port)"
+                        SettingsRow(icon: "clock", title: "Порт", subtitle: String(store.port)) {
+                            textInput = String(store.port)
                             dialog = .port
                         }
                         SettingsToggleRow(
@@ -1852,8 +1947,8 @@ private struct SettingsScreen: View {
 
                         SettingsToggleRow(
                             icon: "iphone.gen3",
-                            title: "Совместимость сокетов Darwin",
-                            subtitle: "Автоматически убирает Linux-флаги (-Y/-S/-F) при ошибке запуска",
+                            title: "Автоадаптация стратегий под iOS",
+                            subtitle: "Автоматически очищает несовместимые с iOS флаги (-Ku, -t, -n, -a, -V, -Y) при errCode: -2",
                             isOn: $store.iOSCompatFallback
                         )
                         SettingsRow(
@@ -1877,7 +1972,7 @@ private struct SettingsScreen: View {
                         SettingsRowContent(
                             icon: "shield.lefthalf.filled",
                             title: "Режим сборки",
-                            subtitle: store.hasPacketTunnelCapability ? "VPN + Proxy (NetworkExtension)" : "Local Proxy + Audio Keepalive (Free Apple ID)"
+                            subtitle: store.hasPacketTunnelCapability ? "VPN + Proxy (NetworkExtension)" : "Local Proxy + Audio Keepalive"
                         )
                     }
                     .padding(.bottom, 32)
@@ -1921,14 +2016,10 @@ private struct SettingsScreen: View {
         case .mode:
             RadioDialogCard(
                 title: "Режим",
+                subtitle: "На бесплатном Apple ID работает режим Proxy (VPN требует платный сертификат)",
                 options: EngineMode.allCases,
                 selected: store.mode,
-                label: {
-                    if $0 == .vpn && !store.hasPacketTunnelCapability {
-                        return "VPN (нужна VPN-сборка / платный сертификат)"
-                    }
-                    return $0.rawValue
-                },
+                label: { $0.rawValue },
                 onSelect: { selected in
                     store.mode = selected
                     dialog = nil
@@ -2006,7 +2097,7 @@ private struct SettingsScreen: View {
     }
 }
 
-// MARK: - Material You Dialog Cards (matching Screenshots 6-9, 11)
+// MARK: - Material You Dialog Cards
 
 private struct RadioDialogCard<T: Identifiable & Equatable>: View {
     let title: String
@@ -2124,7 +2215,7 @@ private struct TextInputDialogCard: View {
     }
 }
 
-// MARK: - Screenshot 12: Strategy Tester Screen
+// MARK: - Strategy Tester Screen
 
 private struct StrategyTesterScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -2143,7 +2234,7 @@ private struct StrategyTesterScreen: View {
                     HStack(spacing: 14) {
                         Button {
                             let summary = store.testResults.map {
-                                "[\($0.successCount)/\($0.totalCount) · \($0.avgLatencyMs)ms] \($0.strategy)"
+                                "[\($0.successCount)/\($0.totalCount) · \($0.avgLatencyMs)ms] \($0.effectiveStrategy ?? $0.strategy)"
                             }.joined(separator: "\n")
                             if !summary.isEmpty {
                                 UIPasteboard.general.string = summary
@@ -2165,7 +2256,6 @@ private struct StrategyTesterScreen: View {
                     }
                 }
 
-                // Start / Stop Pill
                 Button {
                     store.toggleTesting()
                 } label: {
@@ -2227,7 +2317,7 @@ private struct StrategyTesterScreen: View {
                                         }
                                     }
 
-                                    Text(item.strategy)
+                                    Text(verbatim: item.effectiveStrategy ?? item.strategy)
                                         .font(.system(size: 12, design: .monospaced))
                                         .foregroundStyle(BBDTheme.textSecondary)
                                         .lineLimit(3)
@@ -2235,13 +2325,13 @@ private struct StrategyTesterScreen: View {
                                     if let err = item.errorNote {
                                         Text(err)
                                             .font(.system(size: 11))
-                                            .foregroundStyle(BBDTheme.danger)
+                                            .foregroundStyle(item.effectiveStrategy != nil ? BBDTheme.accent.opacity(0.85) : BBDTheme.danger)
                                     }
 
                                     HStack {
                                         Spacer()
                                         Button("Применить") {
-                                            store.applyStrategy(item.strategy)
+                                            store.applyStrategy(item.effectiveStrategy ?? item.strategy)
                                         }
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(BBDTheme.accent)
@@ -2264,7 +2354,7 @@ private struct StrategyTesterScreen: View {
     }
 }
 
-// MARK: - Screenshot 13: Tester Settings Screen
+// MARK: - Tester Settings Screen
 
 private enum TesterFieldDialog: Identifiable {
     case delay, requests, parallel, timeout, sni, customStrategies
@@ -2435,7 +2525,7 @@ private struct TesterSettingsScreen: View {
     }
 }
 
-// MARK: - Screenshots 14–16: Domain Lists Screen
+// MARK: - Domain Lists Screen
 
 private struct DomainListsScreen: View {
     @EnvironmentObject private var store: AppStore
