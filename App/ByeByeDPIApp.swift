@@ -3,6 +3,7 @@ import Combine
 import UIKit
 import AVFoundation
 import UniformTypeIdentifiers
+import NetworkExtension
 import Darwin
 import ByeDPIKit
 
@@ -103,6 +104,7 @@ enum AppColorTheme: String, CaseIterable, Codable, Identifiable {
 }
 
 enum EngineMode: String, CaseIterable, Codable, Identifiable {
+    case vpn   = "VPN"
     case proxy = "Proxy"
     var id: String { rawValue }
 }
@@ -253,20 +255,16 @@ struct StandardUIConfig: Codable, Equatable {
         case .disorder:
             parts.append("-d\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
         case .fake:
-            parts.append("-f\(pos.isEmpty ? "-1" : pos)\(hostSuffix)")
+            parts.append("-o\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
         case .oob:
             parts.append("-o\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
         case .disoob:
             parts.append("-q\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
         }
 
-        if let ft = Int(fakeTTL), ft > 0, desyncMethod == .fake { parts.append("-t\(ft)") }
-        if let fo = Int(fakeOffset), fo != 0, desyncMethod == .fake { parts.append("-O\(fo)") }
-        if !fakeSNI.isEmpty, desyncMethod == .fake { parts.append("-n \"\(fakeSNI)\"") }
         if !oobData.isEmpty && oobData != "a" && (desyncMethod == .oob || desyncMethod == .disoob) {
             parts.append("-e\(oobData)")
         }
-        if dropSack { parts.append("-Y") }
 
         var mods: [String] = []
         if hostMixedCase { mods.append("h") }
@@ -282,7 +280,7 @@ struct StandardUIConfig: Codable, Equatable {
         if desyncUdp, let uf = Int(udpFakeCount), uf > 0 {
             parts.append("-a\(uf)")
         }
-        parts.append("-An")
+        parts.append("-At,r,s")
         return parts.joined(separator: " ")
     }
 }
@@ -290,9 +288,11 @@ struct StandardUIConfig: Codable, Equatable {
 struct ExportableSettings: Codable {
     var language: AppLanguage
     var theme: AppColorTheme
+    var mode: EngineMode?
     var dnsProvider: DNSProvider
     var customDNS: String
     var ipv6Enabled: Bool
+    var blockQUIC: Bool?
     var filterMode: FilterMode
     var backgroundKeepalive: Bool
     var autoConnectOnLaunch: Bool
@@ -313,80 +313,66 @@ struct ExportableSettings: Codable {
     var customTestStrategiesText: String
 }
 
-// MARK: - Presets (User 13 + Official 60 + Full Domain Lists)
+// MARK: - Presets (Darwin-clean Strategies + Full Domain Lists)
 
 private enum DefaultPresets {
     static let unofficialStrategies: [String] = [
-        #"-b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -An"#,
-        #"-b32768 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -An"#,
-        #"-T1 -b32768 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
-        #"-T1 -b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
-        #"-T1 -b32768 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -At,r,s -Kt,h -o1 -d1+s -r-5+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
-        #"-b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -An"#,
-        #"-b32768 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-9+se -An"#,
-        #"-b49152 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -An"#,
-        #"-b32768 -Ku -V443 -a3 -t4 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-5+se -An"#,
-        #"-b32768 -Ku -V443 -a3 -t4 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-6+se -An"#,
-        #"-T1 -b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -At,r,s -Kt,h -o1 -r-9+se -An"#,
-        #"-T1 -b32768 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -s1 -q1 -Y -An"#,
-        #"-b40960 -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -An"#
+        #"-b32768 -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-5+se -At,r,s -Kt,h -s1+s -r1+s -At,r,s"#,
+        #"-b40960 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -At,r,s"#,
+        #"-b32768 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -At,r,s"#,
+        #"-b32768 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
+        #"-b40960 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
+        #"-b32768 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -At,r,s -Kt,h -o1 -d1+s -r-5+se -At,r,s -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -An"#,
+        #"-b40960 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-8+se -At,r,s"#,
+        #"-b32768 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-9+se -At,r,s"#,
+        #"-b49152 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -At,r,s"#,
+        #"-b32768 -Ku -V443 -a3 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -s1+s -r-5+se -At,r,s"#,
+        #"-b32768 -Ku -V443 -a3 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-6+se -At,r,s"#,
+        #"-b40960 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -At,r,s -Kt,h -o1 -r-9+se -An"#,
+        #"-b32768 -Ku -V443 -a5 -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -d1+s -r-9+se -At,r,s -Kt,h -o1 -r-9+se -At,r,s -Kt,h -s1 -q1 -An"#,
+        #"-b40960 -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -At,r,s"#
     ]
 
     static let officialRomanvhtStrategies: [String] = [
-        "-s3:5:2+sm -f-200 -Qr -a1 -At,r,s,c -d1 -s4+sm -s8+sm -d10:3:4+sm -a1 -At,r,s,c -o2 -f-30 -At,r,s,c -Mh -r6+s -s2:7:2+sm -s16:6:3+sm -f-250 -a1 -At,r,s,c -s3+sm -s6+sm -s7+sm -q30+sm -a1",
+        "-s3:5:2+sm -a1 -At,r,s,c -d1 -s4+sm -s8+sm -d10:3:4+sm -a1 -At,r,s,c -o2 -At,r,s,c -Mh -r6+s -s2:7:2+sm -s16:6:3+sm -a1 -At,r,s,c -s3+sm -s6+sm -s7+sm -q30+sm -a1",
         "-d1 -d3:5:3+s -r1+s -a1",
         "-q2 -s4 -s3+s -r3+s -s5+s -s6+s -s7+s -s9+s -Mh,d,r -a1 -At,r,s,c -s2+s -r2+s -d4+s -d5+s -s6+s -s7+s -d8+s -a1",
         "-o1 -a1 -At,r,s,c -s1 -s5+s -s10+s -s15+s -s20+s -r1+s -a1 -At,r,s,c -s1 -s5+s -s10+s -s15+s -s20+s -a1",
-        "-n {sni} -Qr -s1+sm -f-204 -a1 -At,r,s,c -d1 -s3+s -s5+s -a1 -At,r,s,c -o2 -f-43 -a1 -At,r,s,c -r6 -Mh -s1+s -s3+sm -a1",
-        "-n {sni} -Qr -f-205 -a1 -At,r,s,c -s1:3:2+sm -a1 -At,r,s,c -s5:8:2+sm -a1 -At,r,s,c -d3 -q7 -r6 -Mh -f-43 -a1",
-        "-d1+s -s50+s -a1 -At,r,s,c -f20 -r2+s -a1 -At,r,s,c -d2 -s1+s -s5+s -s10+s -s15+s -s25+s -s35+s -s50+s -s60+s -a1",
-        "-o1 -a1 -At,r,s,c -f-1 -a1 -At,r,s,c -d1+sm -a1 -At,r,s,c -n {sni} -Qr -f1 -d1+sm -s2+sm -S -a1",
+        "-s1+sm -a1 -At,r,s,c -d1 -s3+s -s5+s -a1 -At,r,s,c -o2 -At,r,s,c -r6 -Mh -s1+s -s3+sm -a1",
+        "-d1+s -s50+s -a1 -At,r,s,c -r2+s -a1 -At,r,s,c -d2 -s1+s -s5+s -s10+s -s15+s -s25+s -s35+s -s50+s -s60+s -a1",
+        "-o1 -a1 -At,r,s,c -d1+sm -a1 -At,r,s,c -d1+sm -s2+sm -a1",
         "-d1 -q2 -a1 -At,r,s,c -s5 -o1+s -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s -a1",
-        "-f1+nm -t6 -a1 -At,r,s,c -s1+sm -a1 -At,r,s,c -s5+sm -a1 -At,r,s,c -d3 -q7 -r6 -Mh -a1",
         "-d1 -s1+s -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s -a1",
         "-d1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -a1",
-        "-o1 -a1 -At,r,s,c -f-1 -a1 -At,r,s,c -o1 -a1 -At,r,s,c -r1+s -f-1 -t6 -a1",
+        "-o1 -a1 -At,r,s,c -r1+s -a1",
         "-d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -a1",
-        "-d1 -d3+s -s5+s -d6+s -s7+s -d8+s -s10+s -a1 -t12 -At,r,s,c -r6",
-        "-q1 -f2 -q3+h -n {sni} -Qr -r1+s -t15 -a1",
-        "-n {sni} -o2 -d2:5:2+h -o50+s -f-4 -r2+s -a1",
-        "-f-1 -Qr -a1 -At,r,s,c -r1+s -d8+s -a1",
-        "-r-1+s -s3:7:2+sm -d16:3:1+sm -o20+sm -f300+s -f-1 -Qr -a1",
-        "-o2 -O4 -a1 -At,r,s,c -s5 -o1+s -r20+s -a1",
-        "-o1 -r-5+se -a1 -At,r,s,c -d1 -n {sni} -Qr -f-1 -a1",
-        "-f-1 -a1",
-        "-n {sni} -Qr -d2 -o3 -f6 -d11 -f9+hm -t7 -a1",
+        "-d1 -d3+s -s5+s -d6+s -s7+s -d8+s -s10+s -a1 -At,r,s,c -r6",
+        "-q1 -q3+h -r1+s -a1",
+        "-o2 -d2:5:2+h -o50+s -r2+s -a1",
+        "-r-1+s -s3:7:2+sm -d16:3:1+sm -o20+sm -a1",
+        "-o2 -a1 -At,r,s,c -s5 -o1+s -r20+s -a1",
+        "-o1 -r-5+se -a1 -At,r,s,c -d1 -a1",
         "-r5+s -s25+s -a1 -At,r,s,c -s50 -r5+s -s50+s -a1",
         "-d1 -d3+s -s6+s -d9+s -s20+s -d25+s -s30+s -a1",
-        "-d9+s -q20+s -s25+s -t5 -a1 -At,r,s,c -r1+s -a1",
-        "-q1+s -o5+s -s14+s -s29+s -s30+s -f-1 -S -a1",
-        "-d1 -s1+s -o2+s -r1+s -e1 -m1 -f-1 -t2 -a1",
-        "-d1 -o2 -a1 -At,r,s,c -o1 -a1 -At,r,s,c -f-1 -r1+s -a1",
+        "-d9+s -q20+s -s25+s -a1 -At,r,s,c -r1+s -a1",
+        "-q1+s -o5+s -s14+s -s29+s -s30+s -a1",
+        "-d1 -s1+s -o2+s -r1+s -e1 -m1 -a1",
+        "-d1 -o2 -a1 -At,r,s,c -o1 -a1 -At,r,s,c -r1+s -a1",
         "-d1 -s4 -d8 -s1+s -d5+s -s10+s -d20+s -a1",
-        "-f-1 -n {sni} -Qr -r6 -t4 -a1",
-        "-d5+sm -t4 -a1",
-        "-o1 -a1 -At,r,s,c -q1 -a1 -At,r,s,c -f-1 -r1+s -a1",
-        "-q1 -a1 -At,r,s,c -o1 -a1 -At,r,s,c -f-1 -r1+s -a1",
+        "-d5+sm -a1",
+        "-o1 -a1 -At,r,s,c -q1 -a1 -At,r,s,c -r1+s -a1",
+        "-q1 -a1 -At,r,s,c -o1 -a1 -At,r,s,c -r1+s -a1",
         "-s4+s -r9+s -a1",
         "-o1 -r1+s -s1+s -d3+s -a1",
-        "-q1+s -o5+s -s29+s -f-1 -S -a1",
-        "-n {sni} -Qr -m2 -f-1 -a1",
-        "-d1 -s1+s -r1+s -f-1 -t8 -a1",
-        "-o1 -a1 -At,r,s,c -f1+nm -t6 -a1",
-        "-n {sni} -Qr -f-1 -r1+s -a1",
-        "-n {sni} -Qr -d1 -f-1 -a1",
+        "-q1+s -o5+s -s29+s -a1",
+        "-d1 -s1+s -r1+s -a1",
         "-s1 -d3+s -a1 -At,r,s,c -r1+s -a1",
-        "-f-1 -t8 -n {sni} -a1",
-        "-n {sni} -Qr -d1 -f-1 -a1",
-        "-f64+se -n {sni} -t5 -a1",
         "-o1 -a1 -At,r,s,c -d1 -a1",
         "-d1+s -r6 -a1",
         "-r8 -o2 -s7 -q4+s -a1",
-        "-o1 -f-1 -r-5+se -a1",
+        "-o1 -r-5+se -a1",
         "-o2 -d6+s -q5+hm -a1",
         "-s5+s -s35+s -m3 -a1",
-        "-f-1+sm -t7 -m2 -a1",
-        "-o1 -r-5+se -a1",
         "-o1+s -d3+s -a1",
         "-o1 -s4 -s6 -a1",
         "-q1 -r25+s -a1",
@@ -503,7 +489,7 @@ private enum DefaultPresets {
     ]
 }
 
-// MARK: - Command-Line Tokenizer & Strategy Normalizer
+// MARK: - Command-Line Tokenizer & Darwin Strategy Normalizer
 
 enum CommandLineParser {
     static func resolvePlaceholders(_ strategy: String, fakeSNI: String) -> String {
@@ -559,49 +545,119 @@ enum CommandLineParser {
         case darwinSafeTCP
     }
 
+    private static let darwinUnsupportedShortFlags: Set<Character> = [
+        "f", "t", "n", "O", "l", "Q", "T", "S", "Y", "F", "k", "E", "D", "P", "w"
+    ]
+    private static let darwinUnsupportedFlagsWithValue: Set<Character> = [
+        "f", "t", "n", "O", "l", "Q", "T", "P", "w"
+    ]
+    private static let darwinUnsupportedLongNames: Set<String> = [
+        "--fake", "--ttl", "--fake-sni", "--fake-offset", "--fake-data",
+        "--fake-tls-mod", "--timeout", "--tls-timeout", "--md5sig",
+        "--drop-sack", "--tfo", "--ip-opt", "--transparent",
+        "--daemon", "--protect-path", "--pidfile"
+    ]
+    private static let darwinUnsupportedLongWithValue: Set<String> = [
+        "--fake", "--ttl", "--fake-sni", "--fake-offset", "--fake-data",
+        "--fake-tls-mod", "--timeout", "--tls-timeout", "--protect-path", "--pidfile"
+    ]
+
     static func sanitizeTokens(_ tokens: [String], level: SanitizeLevel) -> [String] {
         if level == .none { return tokens }
-        let linuxOnly: Set<String> = ["-Y", "--drop-sack", "-S", "--md5sig", "-F", "--tfo"]
         var result: [String] = []
         var i = 0
 
         while i < tokens.count {
             let tok = tokens[i]
-            if linuxOnly.contains(tok) {
+
+            if tok.hasPrefix("--") {
+                let eqParts = tok.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let baseName = String(eqParts[0])
+                if darwinUnsupportedLongNames.contains(baseName) {
+                    if eqParts.count == 1 && darwinUnsupportedLongWithValue.contains(baseName) && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+                if level == .darwinSafeTCP && (baseName == "--proto" && eqParts.count > 1 && eqParts[1] == "u") {
+                    i += 1
+                    continue
+                }
+                if level == .darwinSafeTCP && (baseName == "--udp-fake" || baseName == "--pf" || baseName == "--disoob" || baseName == "--oob-data" || baseName == "--tlsrec") {
+                    if eqParts.count == 1 && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+                result.append(tok)
                 i += 1
                 continue
             }
-            if level == .darwinSafeTCP {
-                if tok == "-Ku" || tok == "--proto=u" || tok == "--proto=udp" {
-                    i += 1
+
+            if tok.hasPrefix("-") && tok.count >= 2 && !tok.hasPrefix("--") {
+                let flag = tok[tok.index(after: tok.startIndex)]
+                if darwinUnsupportedShortFlags.contains(flag) {
+                    if tok.count == 2 && darwinUnsupportedFlagsWithValue.contains(flag) && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
                     continue
                 }
-                if tok == "-n" || tok == "--tls-sni" || tok == "-t" || tok == "-a" || tok == "-V" || tok == "-f" || tok == "-T" || tok == "-q" || tok == "-O" || tok == "-e" || tok == "-m" {
-                    i += 2
-                    continue
-                }
-                if tok.hasPrefix("-V") || tok.hasPrefix("-a") || tok.hasPrefix("-t") || tok.hasPrefix("-n") || tok.hasPrefix("-f") || tok.hasPrefix("-T") || tok.hasPrefix("-q") || tok.hasPrefix("-Q") || tok.hasPrefix("-O") || tok.hasPrefix("-e") || tok.hasPrefix("-m") {
-                    i += 1
-                    continue
+                if level == .darwinSafeTCP {
+                    if tok == "-Ku" {
+                        i += 1
+                        continue
+                    }
+                    let safeDropFlags: Set<Character> = ["V", "a", "q", "e", "m"]
+                    if safeDropFlags.contains(flag) {
+                        if tok.count == 2 && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                            i += 2
+                        } else {
+                            i += 1
+                        }
+                        continue
+                    }
                 }
             }
+
             result.append(tok)
             i += 1
         }
 
-        while let first = result.first, first.hasPrefix("-A") || first.hasPrefix("-M") {
-            result.removeFirst()
+        // Split into -A groups and remove empty filter-only groups left behind after stripping -f/-t/-n
+        var groups: [[String]] = [[]]
+        for tok in result {
+            if tok.hasPrefix("-A") || tok.hasPrefix("--auto") {
+                groups[groups.count - 1].append(tok)
+                groups.append([])
+            } else {
+                groups[groups.count - 1].append(tok)
+            }
         }
 
+        let actionPrefixes = ["-s", "-d", "-o", "-q", "-r", "-M", "-e", "-m", "--split", "--disorder", "--oob", "--disoob", "--tlsrec", "--mod-http", "--oob-data", "--tlsminor"]
         var cleaned: [String] = []
-        for tok in result {
-            if tok.hasPrefix("-A"), let last = cleaned.last, (last.hasPrefix("-b") || last.hasPrefix("-A")) {
-                continue
+        for grp in groups where !grp.isEmpty {
+            let hasAction = grp.contains { tok in
+                actionPrefixes.contains { tok.hasPrefix($0) }
             }
-            cleaned.append(tok)
+            let hasGlobalOnly = grp.contains { tok in
+                tok.hasPrefix("-b") || tok.hasPrefix("-c") || tok.hasPrefix("-g") || tok == "-N" || tok == "-X" || tok.hasPrefix("-I")
+            }
+            let onlyAuto = grp.allSatisfy { $0.hasPrefix("-A") || $0.hasPrefix("--auto") }
+            if onlyAuto { continue }
+            if hasAction || hasGlobalOnly {
+                cleaned.append(contentsOf: grp)
+            }
         }
-        while let last = cleaned.last, last.hasPrefix("-K") || last.hasPrefix("-M") {
-            cleaned.removeLast()
+
+        while let first = cleaned.first, first.hasPrefix("-A") || first.hasPrefix("--auto") {
+            cleaned.removeFirst()
         }
         return cleaned
     }
@@ -611,11 +667,25 @@ enum CommandLineParser {
         port: Int,
         strategy: String,
         fakeSNI: String,
+        ipv6Enabled: Bool,
         filterMode: FilterMode,
         enabledDomains: [String],
         level: SanitizeLevel
     ) -> [String] {
         var args: [String] = ["ciadpi", "-i", listenIP, "-p", String(port)]
+
+        let resolved = resolvePlaceholders(strategy, fakeSNI: fakeSNI)
+        let stratTokens = sanitizeTokens(tokenize(resolved), level: level)
+
+        if !ipv6Enabled {
+            if !stratTokens.contains("-X") && !stratTokens.contains("--no-ipv6") {
+                args.append("-X")
+            }
+            let hasBindOut = stratTokens.contains { $0 == "-I" || $0.hasPrefix("-I") || $0.hasPrefix("--conn-ip") }
+            if !hasBindOut {
+                args.append(contentsOf: ["-I", "0.0.0.0"])
+            }
+        }
 
         if filterMode == .blacklist && !enabledDomains.isEmpty {
             let slds = extractSLDs(from: enabledDomains).joined(separator: " ")
@@ -630,13 +700,15 @@ enum CommandLineParser {
             }
         }
 
-        let resolved = resolvePlaceholders(strategy, fakeSNI: fakeSNI)
-        let stratTokens = sanitizeTokens(tokenize(resolved), level: level)
         args.append(contentsOf: stratTokens)
         return args
     }
 
     static func extractSLDs(from domains: [String]) -> [String] {
+        let twoPartTLDs: Set<String> = [
+            "co.uk", "org.uk", "me.uk", "com.tr", "org.tr", "net.tr",
+            "com.au", "net.au", "org.ru", "net.ru", "com.ru", "co.jp", "ne.jp", "com.br"
+        ]
         var seen = Set<String>()
         var result: [String] = []
         for raw in domains {
@@ -644,8 +716,13 @@ enum CommandLineParser {
             guard !host.isEmpty else { continue }
             let parts = host.split(separator: ".")
             let sld: String
-            if parts.count >= 2 {
-                sld = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+            if parts.count >= 3 {
+                let tail2 = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+                if twoPartTLDs.contains(tail2) {
+                    sld = "\(parts[parts.count - 3]).\(tail2)"
+                } else {
+                    sld = tail2
+                }
             } else {
                 sld = host
             }
@@ -657,13 +734,41 @@ enum CommandLineParser {
     }
 }
 
-// MARK: - Background Audio Keepalive
+// MARK: - Resilient Background Audio Keepalive
 
 final class BackgroundAudioKeepalive {
     private var player: AVAudioPlayer?
     private(set) var isActive = false
+    private var shouldStayActive = false
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        let nc = NotificationCenter.default
+        observers.append(
+            nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, self.shouldStayActive else { return }
+                if let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                   let type = AVAudioSession.InterruptionType(rawValue: typeVal),
+                   type == .ended {
+                    self.resumeAfterInterruption()
+                }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.shouldStayActive else { return }
+                self.isActive = false
+                self.start()
+            }
+        )
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
 
     func start() {
+        shouldStayActive = true
         guard !isActive else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -672,7 +777,7 @@ final class BackgroundAudioKeepalive {
             let wav = makeSilentWavData()
             let audioPlayer = try AVAudioPlayer(data: wav)
             audioPlayer.numberOfLoops = -1
-            audioPlayer.volume = 0.0
+            audioPlayer.volume = 0.001
             audioPlayer.prepareToPlay()
             audioPlayer.play()
             player = audioPlayer
@@ -683,10 +788,22 @@ final class BackgroundAudioKeepalive {
     }
 
     func stop() {
+        shouldStayActive = false
         player?.stop()
         player = nil
         isActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func resumeAfterInterruption() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            player?.play()
+            isActive = player?.isPlaying ?? false
+        } catch {
+            isActive = false
+            start()
+        }
     }
 
     private func makeSilentWavData() -> Data {
@@ -725,7 +842,7 @@ private extension Data {
     }
 }
 
-// MARK: - Isolated Serial ByeDPI Engine Actor (Android NativeEngine parity)
+// MARK: - Isolated Serial ByeDPI Engine Actor
 
 private final class ErrorBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -770,29 +887,44 @@ actor ByeDPIEngine {
         port: Int,
         strategy: String,
         fakeSNI: String,
+        ipv6Enabled: Bool,
+        dnsIP: String,
+        blockQUIC: Bool,
         filterMode: FilterMode,
         enabledDomains: [String]
     ) async -> (error: String?, adaptedStrategy: String?) {
         signal(SIGPIPE, SIG_IGN)
-
-        if running || Self.isPortOpen(host: listenIP, port: port) {
-            log("Port \(listenIP):\(port) busy or active; stopping previous session")
-            await stop()
+        unsetenv("BYEBYEDPI_IN_TUNNEL")
+        setenv("BYEBYEDPI_BLOCK_QUIC", blockQUIC ? "1" : "0", 1)
+        if !dnsIP.isEmpty && dnsIP != "Системный" {
+            setenv("BYEBYEDPI_DNS_IP", dnsIP, 1)
+        } else {
+            unsetenv("BYEBYEDPI_DNS_IP")
         }
 
-        // Level 1: Darwin basic
+        let checkHost = (listenIP == "0.0.0.0" || listenIP == "::") ? "127.0.0.1" : listenIP
+
+        if running {
+            log("Stopping active ByeDPI session before restart")
+            await stop()
+        } else if Self.isPortOpen(host: checkHost, port: port) {
+            log("Port \(listenIP):\(port) is already occupied by another process")
+            return ("Порт \(port) уже занят. Выберите другой порт (например, 5545).", nil)
+        }
+
         let basicArgs = CommandLineParser.buildArgs(
             listenIP: listenIP,
             port: port,
             strategy: strategy,
             fakeSNI: fakeSNI,
+            ipv6Enabled: ipv6Enabled,
             filterMode: filterMode,
             enabledDomains: enabledDomains,
             level: .darwinBasic
         )
 
         log("Starting ByeDPI on \(listenIP):\(port) args=\(basicArgs.joined(separator: " "))")
-        var firstErr = await tryStartAndVerify(args: basicArgs, host: listenIP, port: port)
+        var firstErr = await tryStartAndVerify(args: basicArgs, host: checkHost, port: port)
         if firstErr == nil {
             running = true
             activeIP = listenIP
@@ -803,13 +935,12 @@ actor ByeDPIEngine {
 
         log("Attempt 1 failed: \(firstErr ?? "unknown")")
 
-        // Recovery for errCode -1 (engine / socket busy)
-        if let e = firstErr, e.contains("-1") {
+        if let e = firstErr, e.contains("-1") || e.localizedCaseInsensitiveContains("already") {
             _ = ByeDPI.stop()
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000)
             _ = ByeDPI.forceStop()
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            firstErr = await tryStartAndVerify(args: basicArgs, host: listenIP, port: port)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            firstErr = await tryStartAndVerify(args: basicArgs, host: checkHost, port: port)
             if firstErr == nil {
                 running = true
                 activeIP = listenIP
@@ -820,26 +951,26 @@ actor ByeDPIEngine {
             log("Attempt 1 recovery failed: \(firstErr ?? "unknown")")
         }
 
-        // Level 2: Strip Darwin-incompatible fake/UDP flags (-f/-t/-n/-a/-V/-Ku/-Q/-T)
         if let e = firstErr, (e.contains("-2") || e.contains("-1")) {
             _ = ByeDPI.stop()
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000)
             let safeArgs = CommandLineParser.buildArgs(
                 listenIP: listenIP,
                 port: port,
                 strategy: strategy,
                 fakeSNI: fakeSNI,
+                ipv6Enabled: ipv6Enabled,
                 filterMode: filterMode,
                 enabledDomains: enabledDomains,
                 level: .darwinSafeTCP
             )
             if safeArgs.count > 5 {
                 log("Retrying with safe TCP args: \(safeArgs.joined(separator: " "))")
-                var secondErr = await tryStartAndVerify(args: safeArgs, host: listenIP, port: port)
-                if let e2 = secondErr, e2.contains("-1") {
+                var secondErr = await tryStartAndVerify(args: safeArgs, host: checkHost, port: port)
+                if let e2 = secondErr, e2.contains("-1") || e2.localizedCaseInsensitiveContains("already") {
                     _ = ByeDPI.forceStop()
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    secondErr = await tryStartAndVerify(args: safeArgs, host: listenIP, port: port)
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    secondErr = await tryStartAndVerify(args: safeArgs, host: checkHost, port: port)
                 }
                 if secondErr == nil {
                     running = true
@@ -863,16 +994,17 @@ actor ByeDPIEngine {
     func stop() async {
         log("Stopping ByeDPI on \(activeIP):\(activePort)")
         _ = ByeDPI.stop()
+        let checkHost = (activeIP == "0.0.0.0" || activeIP == "::") ? "127.0.0.1" : activeIP
         let deadline = Date().addingTimeInterval(0.6)
         while Date() < deadline {
-            if !Self.isPortOpen(host: activeIP, port: activePort) {
+            if !Self.isPortOpen(host: checkHost, port: activePort) {
                 break
             }
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000)
         }
-        if Self.isPortOpen(host: activeIP, port: activePort) {
+        if Self.isPortOpen(host: checkHost, port: activePort) {
             _ = ByeDPI.forceStop()
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
         running = false
         log("Stopped")
@@ -880,29 +1012,51 @@ actor ByeDPIEngine {
 
     private func tryStartAndVerify(args: [String], host: String, port: Int) async -> String? {
         let box = ErrorBox()
-        DispatchQueue.global(qos: .userInitiated).async {
+        let worker = Thread {
             ByeDPI.start(args: args) { rawError in
                 let mirror = Mirror(reflecting: rawError)
                 if mirror.displayStyle == .optional && mirror.children.isEmpty { return }
                 box.value = String(describing: rawError)
             }
         }
+        worker.name = "dev.byebyedpi.engine"
+        worker.stackSize = 512 * 1024
+        worker.start()
 
-        let checkHost = (host == "0.0.0.0" || host == "::") ? "127.0.0.1" : host
-        for _ in 0..<14 {
+        for _ in 0..<20 {
             if let err = box.value {
                 return err
             }
-            if Self.isPortOpen(host: checkHost, port: port) {
-                try? await Task.sleep(nanoseconds: 60_000_000)
+            if Self.isPortOpen(host: host, port: port) {
+                try? await Task.sleep(nanoseconds: 40_000_000)
                 return box.value
             }
-            try? await Task.sleep(nanoseconds: 35_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         return box.value
     }
 
     private static func isPortOpen(host: String, port: Int) -> Bool {
+        if host.contains(":") {
+            let fd = Darwin.socket(AF_INET6, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { Darwin.close(fd) }
+            var tv = timeval(tv_sec: 0, tv_usec: 80_000)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            var addr = sockaddr_in6()
+            addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            addr.sin6_family = sa_family_t(AF_INET6)
+            addr.sin6_port = in_port_t(UInt16(port).bigEndian)
+            guard inet_pton(AF_INET6, host, &addr.sin6_addr) == 1 else { return false }
+            let res = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            return res == 0
+        }
+
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
@@ -930,12 +1084,15 @@ actor ByeDPIEngine {
 
 @MainActor
 final class AppStore: ObservableObject {
+    static let appGroupID = "group.dev.byebyedpi.vpn"
+
     @Published var language: AppLanguage = .auto { didSet { persist() } }
     @Published var theme: AppColorTheme = .system { didSet { persist() } }
-    @Published var mode: EngineMode = .proxy
+    @Published var mode: EngineMode = .proxy { didSet { persist() } }
     @Published var dnsProvider: DNSProvider = .cloudflare { didSet { persist() } }
     @Published var customDNS: String = "1.1.1.1" { didSet { persist() } }
     @Published var ipv6Enabled: Bool = false { didSet { persist() } }
+    @Published var blockQUIC: Bool = true { didSet { persist() } }
     @Published var filterMode: FilterMode = .none { didSet { persist() } }
 
     @Published var backgroundKeepalive: Bool = true { didSet { persist() } }
@@ -977,7 +1134,22 @@ final class AppStore: ObservableObject {
 
     private let keepalive = BackgroundAudioKeepalive()
     private var testerTask: Task<Void, Never>? = nil
+    private var vpnManager: NETunnelProviderManager? = nil
+    private var vpnObserver: NSObjectProtocol? = nil
     private var didBootstrap = false
+
+    var hasTunnelExtension: Bool {
+        guard let plugIns = Bundle.main.builtInPlugInsURL else { return false }
+        return FileManager.default.fileExists(atPath: plugIns.appendingPathComponent("ByeByeDPITunnel.appex").path)
+    }
+
+    var resolvedDNSIP: String {
+        switch dnsProvider {
+        case .system: return "Системный"
+        case .custom: return customDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        default: return dnsProvider.ipValue
+        }
+    }
 
     var isEnglish: Bool {
         if language == .en { return true }
@@ -999,7 +1171,7 @@ final class AppStore: ObservableObject {
 
     var statusHeadline: String {
         if isTransitioning { return t("Подключение...", "Connecting...") }
-        return isConnected ? t("Подключено (Proxy)", "Connected (Proxy)") : t("Отключено (Proxy)", "Disconnected (Proxy)")
+        return isConnected ? t("Подключено (\(mode.rawValue))", "Connected (\(mode.rawValue))") : t("Отключено (\(mode.rawValue))", "Disconnected (\(mode.rawValue))")
     }
 
     var enabledDomains: [String] {
@@ -1036,11 +1208,18 @@ final class AppStore: ObservableObject {
 
     init() {
         loadPersisted()
+        if !hasTunnelExtension {
+            mode = .proxy
+        }
     }
 
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        if hasTunnelExtension {
+            await loadAndObserveVPN()
+        }
+        syncSharedDefaults()
         if autoConnectOnLaunch && !isConnected {
             await toggleConnection()
         }
@@ -1063,12 +1242,25 @@ final class AppStore: ObservableObject {
     }
 
     func connect() async {
+        if mode == .vpn && !hasTunnelExtension {
+            mode = .proxy
+            showBanner(t("VPN-расширение отсутствует в этой сборке, выбран режим Proxy", "VPN extension missing in this build, switched to Proxy"))
+        }
+
+        if mode == .vpn {
+            await connectVPN()
+            return
+        }
+
         isTransitioning = true
         let outcome = await ByeDPIEngine.shared.start(
             listenIP: listenIP,
             port: port,
             strategy: commandLineArgs,
             fakeSNI: testFakeSNI,
+            ipv6Enabled: ipv6Enabled,
+            dnsIP: resolvedDNSIP,
+            blockQUIC: blockQUIC,
             filterMode: filterMode,
             enabledDomains: enabledDomains
         )
@@ -1090,6 +1282,15 @@ final class AppStore: ObservableObject {
     }
 
     func disconnect() async {
+        if mode == .vpn {
+            isTransitioning = true
+            vpnManager?.connection.stopVPNTunnel()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            refreshVPNStatus()
+            isTransitioning = false
+            return
+        }
+
         isTransitioning = true
         await ByeDPIEngine.shared.stop()
         keepalive.stop()
@@ -1100,7 +1301,117 @@ final class AppStore: ObservableObject {
     func stopAllFromMenu() async {
         if isTesting { stopTesting() }
         if isConnected { await disconnect() }
+        vpnManager?.connection.stopVPNTunnel()
+        await ByeDPIEngine.shared.stop()
+        keepalive.stop()
+        isConnected = false
+        isTransitioning = false
         showBanner(t("Сервис остановлен", "Service stopped"))
+    }
+
+    // MARK: - VPN Manager (NetworkExtension)
+
+    private func loadAndObserveVPN() async {
+        do {
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            let bundlePrefix = Bundle.main.bundleIdentifier ?? "dev.byebyedpi.vpn"
+            let expectedTunnelID = bundlePrefix + ".tunnel"
+            let mgr = managers.first {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedTunnelID
+            } ?? managers.first ?? NETunnelProviderManager()
+
+            self.vpnManager = mgr
+            refreshVPNStatus()
+
+            if vpnObserver == nil {
+                vpnObserver = NotificationCenter.default.addObserver(
+                    forName: .NEVPNStatusDidChange,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] note in
+                    guard let self else { return }
+                    if let conn = note.object as? NEVPNConnection,
+                       conn == self.vpnManager?.connection {
+                        Task { @MainActor in
+                            self.refreshVPNStatus()
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Silent ignore if entitlements not signed (Proxy mode still works)
+        }
+    }
+
+    private func refreshVPNStatus() {
+        guard mode == .vpn, let status = vpnManager?.connection.status else { return }
+        switch status {
+        case .connected:
+            isConnected = true
+            isTransitioning = false
+        case .connecting, .reasserting, .disconnecting:
+            isTransitioning = true
+        case .disconnected, .invalid:
+            isConnected = false
+            isTransitioning = false
+        @unknown default:
+            isConnected = false
+            isTransitioning = false
+        }
+    }
+
+    private func buildProviderConfigDict() -> [String: Any] {
+        [
+            "listenIP": listenIP,
+            "port": port,
+            "strategy": CommandLineParser.resolvePlaceholders(commandLineArgs, fakeSNI: testFakeSNI),
+            "ipv6": ipv6Enabled,
+            "blockQUIC": blockQUIC,
+            "dnsSystem": dnsProvider == .system,
+            "dnsIP": resolvedDNSIP,
+            "filterMode": filterMode.rawValue,
+            "enabledDomains": enabledDomains
+        ]
+    }
+
+    private func connectVPN() async {
+        isTransitioning = true
+        syncSharedDefaults()
+
+        do {
+            let bundlePrefix = Bundle.main.bundleIdentifier ?? "dev.byebyedpi.vpn"
+            let expectedTunnelID = bundlePrefix + ".tunnel"
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            let mgr = managers.first {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedTunnelID
+            } ?? managers.first ?? NETunnelProviderManager()
+
+            let proto = (mgr.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
+            proto.providerBundleIdentifier = expectedTunnelID
+            proto.serverAddress = "ByeByeDPI"
+            proto.providerConfiguration = buildProviderConfigDict()
+
+            mgr.protocolConfiguration = proto
+            mgr.localizedDescription = "ByeByeDPI"
+            mgr.isEnabled = true
+
+            try await mgr.saveToPreferences()
+            try await mgr.loadFromPreferences()
+            self.vpnManager = mgr
+
+            var options: [String: NSObject] = [:]
+            for (k, v) in buildProviderConfigDict() {
+                if let obj = v as? NSObject {
+                    options[k] = obj
+                }
+            }
+            try mgr.connection.startVPNTunnel(options: options)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            isConnected = false
+            isTransitioning = false
+            showBanner("\(t("Ошибка VPN (переключитесь на Proxy при бесплатной подписи)", "VPN error (use Proxy if sideloaded with free cert)")): \(error.localizedDescription)")
+        }
     }
 
     func buildDiagnosticsReport() async -> String {
@@ -1110,13 +1421,15 @@ final class AppStore: ObservableObject {
             "Устройство: \(device.model)",
             "Версия iOS: \(device.systemVersion)",
             "Версия приложения: 1.8.2",
+            "Tunnel-расширение: \(hasTunnelExtension ? "встроено" : "нет (Proxy-сборка)")",
             "",
             "Настройки приложения",
             "Командная строка: \(useCommandLine ? "вкл" : "выкл")",
             "Стратегия: \(commandLineArgs)",
             "Режим: \(mode.rawValue)",
-            "DNS: \(dnsProvider == .custom ? customDNS : dnsProvider.ipValue)",
+            "DNS: \(resolvedDNSIP)",
             "IPv6: \(ipv6Enabled ? "вкл" : "выкл")",
+            "Блокировка QUIC (UDP 443): \(blockQUIC ? "вкл" : "выкл")",
             "Фильтр доменов: \(filterMode.rawValue)",
             "Прослушиваемый IP: \(listenIP)",
             "Порт: \(port)",
@@ -1145,7 +1458,7 @@ final class AppStore: ObservableObject {
         return report + "\n\n=== FULL ENGINE LOG ===\n" + allLogs.joined(separator: "\n")
     }
 
-    // MARK: - Isolated Serial Strategy Tester (Android TestService parity)
+    // MARK: - Isolated Serial Strategy Tester
 
     func toggleTesting() {
         if isTesting {
@@ -1185,7 +1498,6 @@ final class AppStore: ObservableObject {
         let reqPerDomain = max(1, testRequestsPerDomain)
         let totalPerStrat = domainsToTest.count * reqPerDomain
 
-        // Populate all cards immediately like Android TestActivity
         testResults = candidates.enumerated().map { idx, raw in
             let resolved = CommandLineParser.resolvePlaceholders(raw, fakeSNI: testFakeSNI)
             return StrategyTestItem(
@@ -1210,6 +1522,9 @@ final class AppStore: ObservableObject {
         let delayNs = UInt64(max(0, testDelaySec)) * 300_000_000
         let maxParallel = max(1, min(24, testMaxParallel))
         let fakeSNI = testFakeSNI
+        let v6 = ipv6Enabled
+        let dns = resolvedDNSIP
+        let bq = blockQUIC
 
         testerTask = Task {
             for idx in candidates.indices {
@@ -1227,15 +1542,24 @@ final class AppStore: ObservableObject {
                     port: currentPort,
                     strategy: resolvedStrat,
                     fakeSNI: fakeSNI,
+                    ipv6Enabled: v6,
+                    dnsIP: dns,
+                    blockQUIC: bq,
                     filterMode: .none,
                     enabledDomains: []
                 )
 
                 if let err = startOutcome.error {
+                    await ByeDPIEngine.shared.stop()
                     if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
                         testResults[pos].errorNote = err
                     }
                     continue
+                }
+
+                if Task.isCancelled {
+                    await ByeDPIEngine.shared.stop()
+                    break
                 }
 
                 if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
@@ -1259,7 +1583,6 @@ final class AppStore: ObservableObject {
                     testResults[pos].avgLatencyMs = avgMs
                 }
 
-                // Re-sort tested items cleanly by successCount descending
                 withAnimation(.easeInOut(duration: 0.2)) {
                     let testedPrefix = testResults.filter { $0.index <= idx + 1 }.sorted { lhs, rhs in
                         if lhs.successCount != rhs.successCount {
@@ -1410,9 +1733,11 @@ final class AppStore: ObservableObject {
     func resetToDefaults() {
         language = .auto
         theme = .system
+        mode = hasTunnelExtension ? .vpn : .proxy
         dnsProvider = .cloudflare
         customDNS = "1.1.1.1"
         ipv6Enabled = false
+        blockQUIC = true
         filterMode = .none
         backgroundKeepalive = true
         autoConnectOnLaunch = false
@@ -1438,9 +1763,11 @@ final class AppStore: ObservableObject {
         ExportableSettings(
             language: language,
             theme: theme,
+            mode: mode,
             dnsProvider: dnsProvider,
             customDNS: customDNS,
             ipv6Enabled: ipv6Enabled,
+            blockQUIC: blockQUIC,
             filterMode: filterMode,
             backgroundKeepalive: backgroundKeepalive,
             autoConnectOnLaunch: autoConnectOnLaunch,
@@ -1465,9 +1792,11 @@ final class AppStore: ObservableObject {
     func importSettings(_ s: ExportableSettings) {
         language = s.language
         theme = s.theme
+        if let m = s.mode { mode = hasTunnelExtension ? m : .proxy }
         dnsProvider = s.dnsProvider
         customDNS = s.customDNS
         ipv6Enabled = s.ipv6Enabled
+        blockQUIC = s.blockQUIC ?? true
         filterMode = s.filterMode
         backgroundKeepalive = s.backgroundKeepalive
         autoConnectOnLaunch = s.autoConnectOnLaunch
@@ -1503,23 +1832,42 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func syncSharedDefaults() {
+        guard let shared = UserDefaults(suiteName: Self.appGroupID) else { return }
+        shared.set(listenIP, forKey: "bbdpi.listenIP")
+        shared.set(port, forKey: "bbdpi.port")
+        shared.set(CommandLineParser.resolvePlaceholders(commandLineArgs, fakeSNI: testFakeSNI), forKey: "bbdpi.strategy")
+        shared.set(ipv6Enabled, forKey: "bbdpi.ipv6")
+        shared.set(blockQUIC, forKey: "bbdpi.blockQUIC")
+        shared.set(dnsProvider == .system, forKey: "bbdpi.dnsSystem")
+        shared.set(resolvedDNSIP, forKey: "bbdpi.dnsIP")
+        shared.set(true, forKey: "bbdpi.compatFallback")
+        shared.set(filterMode.rawValue, forKey: "bbdpi.filterMode")
+        shared.set(enabledDomains, forKey: "bbdpi.enabledDomains")
+    }
+
     private func persist() {
         guard didBootstrap else { return }
         if let data = try? JSONEncoder().encode(makeExportData()) {
-            UserDefaults.standard.set(data, forKey: "bbdpi.settings.v3")
+            UserDefaults.standard.set(data, forKey: "bbdpi.settings.v4")
         }
+        syncSharedDefaults()
     }
 
     private func loadPersisted() {
-        guard let data = UserDefaults.standard.data(forKey: "bbdpi.settings.v3"),
-              let saved = try? JSONDecoder().decode(ExportableSettings.self, from: data) else {
+        let data = UserDefaults.standard.data(forKey: "bbdpi.settings.v4")
+            ?? UserDefaults.standard.data(forKey: "bbdpi.settings.v3")
+        guard let data, let saved = try? JSONDecoder().decode(ExportableSettings.self, from: data) else {
+            mode = hasTunnelExtension ? .vpn : .proxy
             return
         }
         language = saved.language
         theme = saved.theme
+        mode = saved.mode ?? (hasTunnelExtension ? .vpn : .proxy)
         dnsProvider = saved.dnsProvider
         customDNS = saved.customDNS
         ipv6Enabled = saved.ipv6Enabled
+        blockQUIC = saved.blockQUIC ?? true
         filterMode = saved.filterMode
         backgroundKeepalive = saved.backgroundKeepalive
         autoConnectOnLaunch = saved.autoConnectOnLaunch
@@ -1701,7 +2049,7 @@ private struct PlainTextDocument: FileDocument {
     }
 }
 
-// MARK: - Home Screen (Exact Android Parity: Cyan Idle -> Green Connected + Diagnostics)
+// MARK: - Home Screen
 
 private struct HomeScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -2050,7 +2398,7 @@ private struct StrategyQuickPickerSheet: View {
     }
 }
 
-// MARK: - Command-Line Editor (Exact Android 00:02–00:09 layout + modal edit)
+// MARK: - Command-Line Editor
 
 private struct CommandLineEditorScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -2199,7 +2547,7 @@ private struct CommandLineEditorScreen: View {
     }
 }
 
-// MARK: - Full Android Standard UI Editor
+// MARK: - Standard UI Editor
 
 private enum StandardDialogField: Identifiable {
     case maxConn, bufferSize, defaultTTL, desyncMethod, splitPos, fakeTTL, fakeOffset, fakeSNI, oobData, tlsPos
@@ -2272,19 +2620,6 @@ private struct StandardEditorScreen: View {
                             activeDialog = .splitPos
                         }
                         SettingsToggleRow(icon: nil, title: store.t("Разделение в хосте (+h)", "Split at host (+h)"), isOn: $store.standardUI.splitAtHost)
-                        SettingsToggleRow(icon: nil, title: "Drop SACK (-Y)", isOn: $store.standardUI.dropSack)
-                        SettingsRow(icon: nil, title: "Fake TTL", subtitle: store.standardUI.fakeTTL) {
-                            inputBuffer = store.standardUI.fakeTTL
-                            activeDialog = .fakeTTL
-                        }
-                        SettingsRow(icon: nil, title: "Fake offset", subtitle: store.standardUI.fakeOffset) {
-                            inputBuffer = store.standardUI.fakeOffset
-                            activeDialog = .fakeOffset
-                        }
-                        SettingsRow(icon: nil, title: "Fake SNI", subtitle: store.standardUI.fakeSNI) {
-                            inputBuffer = store.standardUI.fakeSNI
-                            activeDialog = .fakeSNI
-                        }
                         SettingsRow(icon: nil, title: "OOB data", subtitle: store.standardUI.oobData) {
                             inputBuffer = store.standardUI.oobData
                             activeDialog = .oobData
@@ -2375,7 +2710,7 @@ private struct StandardEditorScreen: View {
     }
 }
 
-// MARK: - Settings Screen (Exact Android Parity)
+// MARK: - Settings Screen
 
 private enum ActiveSettingsDialog: Identifiable {
     case language
@@ -2436,7 +2771,11 @@ private struct SettingsScreen: View {
                         SettingsRow(icon: "paintpalette.fill", title: store.t("Тема", "Theme"), subtitle: store.theme.rawValue) {
                             dialog = .theme
                         }
-                        SettingsRow(icon: "key.fill", title: store.t("Режим", "Mode"), subtitle: store.mode.rawValue) {
+                        SettingsRow(
+                            icon: "key.fill",
+                            title: store.t("Режим", "Mode"),
+                            subtitle: store.hasTunnelExtension ? store.mode.rawValue : "\(store.mode.rawValue) (\(store.t("только прокси-сборка", "proxy-only build")))"
+                        ) {
                             dialog = .mode
                         }
                         SettingsRow(
@@ -2447,9 +2786,15 @@ private struct SettingsScreen: View {
                             dialog = .dns
                         }
                         SettingsToggleRow(icon: "point.3.connected.trianglepath.dotted", title: "IPv6", isOn: $store.ipv6Enabled)
+                        SettingsToggleRow(
+                            icon: "shield.slash.fill",
+                            title: store.t("Блокировать QUIC (UDP 443)", "Block QUIC (UDP 443)"),
+                            subtitle: store.t("Переключает Safari и YouTube на TCP", "Forces Safari and YouTube onto TCP"),
+                            isOn: $store.blockQUIC
+                        )
                         SettingsRow(
                             icon: "line.3.horizontal.decrease",
-                            title: store.t("Фильтр приложений", "Domain filter"),
+                            title: store.t("Фильтр доменов", "Domain filter"),
                             subtitle: store.filterMode == .none ? store.t("Нет", "None") : "\(store.filterMode.rawValue) (\(store.enabledDomains.count))"
                         ) {
                             dialog = .filter
@@ -2460,7 +2805,7 @@ private struct SettingsScreen: View {
 
                         SettingsToggleRow(
                             icon: "power",
-                            title: store.t("Автозапуск при подключении в фоне", "Background keepalive"),
+                            title: store.t("Работа в фоне (аудио keep-alive)", "Background keepalive"),
                             isOn: $store.backgroundKeepalive
                         )
                         SettingsToggleRow(
@@ -2550,7 +2895,7 @@ private struct SettingsScreen: View {
                             }
                         }
                         SettingsRowContent(icon: "info.circle", title: "ByeByeDPI", subtitle: "1.8.2")
-                        SettingsRowContent(icon: "info.circle", title: "ByeDPI", subtitle: "0.17.3 (ba53229)")
+                        SettingsRowContent(icon: "info.circle", title: "ByeDPI", subtitle: "0.17.3")
                     }
                     .padding(.bottom, 32)
                 }
@@ -2607,10 +2952,17 @@ private struct SettingsScreen: View {
         case .mode:
             RadioDialogCard(
                 title: store.t("Режим", "Mode"),
-                options: EngineMode.allCases,
+                subtitle: store.hasTunnelExtension ? nil : store.t("VPN требует TrollStore или платный сертификат", "VPN requires TrollStore or paid cert"),
+                options: store.hasTunnelExtension ? EngineMode.allCases : [.proxy],
                 selected: store.mode,
                 label: { $0.rawValue },
-                onSelect: { store.mode = $0; dialog = nil },
+                onSelect: { newMode in
+                    if newMode != store.mode && store.isConnected {
+                        Task { await store.disconnect() }
+                    }
+                    store.mode = newMode
+                    dialog = nil
+                },
                 onCancel: { dialog = nil }
             )
         case .dns:
@@ -2632,7 +2984,7 @@ private struct SettingsScreen: View {
             )
         case .filter:
             RadioDialogCard(
-                title: store.t("Фильтр приложений", "Domain filter"),
+                title: store.t("Фильтр доменов", "Domain filter"),
                 options: FilterMode.allCases,
                 selected: store.filterMode,
                 label: { $0.rawValue },
@@ -2870,7 +3222,7 @@ private struct TextInputDialogCard: View {
     }
 }
 
-// MARK: - Strategy Tester Screen (Exact Android Video 00:50–01:38 Layout & Animations)
+// MARK: - Strategy Tester Screen
 
 private struct StrategyTesterScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -3310,7 +3662,7 @@ private struct TesterSettingsScreen: View {
     }
 }
 
-// MARK: - Domain Lists Screen (Exact Android Video 00:39–00:46)
+// MARK: - Domain Lists Screen
 
 private struct DomainListsScreen: View {
     @EnvironmentObject private var store: AppStore
