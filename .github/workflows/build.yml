@@ -17,17 +17,134 @@ jobs:
       - name: Install XcodeGen and librsvg
         run: brew install xcodegen librsvg
 
-      - name: Clone SwByeDPI locally and verify C/Swift bridge
+      - name: Clone and patch SwByeDPI for Darwin/iOS stability
         run: |
           mkdir -p Vendor
           git clone --depth 1 https://github.com/mIwr/SwByeDPI.git Vendor/SwByeDPI
 
-          echo "=== SwByeDPI ByeDPI.swift ==="
-          cat Vendor/SwByeDPI/Sources/ByeDPIKit/ByeDPI.swift || true
-          echo "=== SwByeDPI ciadpi_bridge.c ==="
-          cat Vendor/SwByeDPI/Sources/ByeDPIC/ciadpi_bridge.c || true
+          python3 - << 'PY'
+          path = "Vendor/SwByeDPI/Sources/ByeDPIC/ciadpi_bridge.c"
+          with open(path, "r") as f:
+              src = f.read()
 
-      - name: Run ByeDPIKit Darwin Smoke Test (1080 -> stop -> 11080 -> stop -> 1080)
+          patched = """#include <signal.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <getopt.h>
+          #include <fcntl.h>
+          #include <sys/socket.h>
+          #include <sys/time.h>
+
+          #include "byedpi/error.h"
+          #include "ciadpi_bridge.h"
+
+          extern int server_fd;
+          extern int optreset;
+          static volatile int g_stop_requested = 0;
+
+          struct params default_params = {
+              .await_int = 10,
+              .ipv6 = 1,
+              .resolve = 1,
+              .udp = 1,
+              .max_open = 512,
+              .bfsize = 16384,
+              .baddr = {
+                  .in6 = { .sin6_family = AF_INET6 }
+              },
+              .laddr = {
+                  .in = { .sin_family = AF_INET }
+              },
+              .debug = 0
+          };
+
+          void reset_params(void) {
+              clear_params();
+              params = default_params;
+          }
+
+          int start_proxy(int argc, char **argv) {
+              if (server_fd > 0) {
+                  LOG(LOG_S, "proxy already running");
+                  return -1;
+              }
+              signal(SIGPIPE, SIG_IGN);
+              g_stop_requested = 0;
+              reset_params();
+              optind = 1;
+              optreset = 1;
+
+              LOG(LOG_S, "starting proxy with %d args", argc);
+              int result = ciadpi_main(argc, argv);
+              LOG(LOG_S, "proxy return code %d (stop=%d)", result, g_stop_requested);
+              if (g_stop_requested) {
+                  return 0;
+              }
+              return result;
+          }
+
+          int proxy_running(void) {
+              return server_fd > 0 ? 1 : 0;
+          }
+
+          int stop_proxy(void) {
+              g_stop_requested = 1;
+              LOG(LOG_S, "send shutdown to proxy");
+              if (server_fd <= 0) {
+                  LOG(LOG_S, "proxy is not running");
+                  return 0;
+              }
+              struct sockaddr_in addr;
+              socklen_t addr_len = sizeof(addr);
+              getsockname(server_fd, (struct sockaddr *)&addr, &addr_len);
+              int port = ntohs(addr.sin_port);
+
+              int sock = socket(AF_INET, SOCK_STREAM, 0);
+              if (sock >= 0) {
+                  struct timeval timeout = { .tv_sec = 0, .tv_usec = 500000 };
+                  setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                  struct sockaddr_in serv_addr;
+                  memset(&serv_addr, 0, sizeof(serv_addr));
+                  serv_addr.sin_family = AF_INET;
+                  serv_addr.sin_port = htons(port);
+                  inet_pton(AF_INET, "127.0.0.1", &serv_addr.sin_addr);
+                  if (connect(sock, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) == 0) {
+                      shutdown(server_fd, SHUT_RDWR);
+                      int dummy = open("/dev/null", O_RDONLY);
+                      if (dummy >= 0) {
+                          dup2(dummy, server_fd);
+                          close(dummy);
+                      }
+                      unsigned char wake[] = {0xff, 0x00, 0x01};
+                      send(sock, wake, sizeof(wake), 0);
+                  }
+                  close(sock);
+              }
+              usleep(60000);
+              if (server_fd > 0) {
+                  close(server_fd);
+                  server_fd = -1;
+              }
+              return 0;
+          }
+
+          int stop_proxy_tun(void) {
+              g_stop_requested = 1;
+              if (server_fd <= 0) {
+                  return 0;
+              }
+              shutdown(server_fd, SHUT_RDWR);
+              close(server_fd);
+              server_fd = -1;
+              return 0;
+          }
+          """
+          import textwrap
+          with open(path, "w") as f:
+              f.write(textwrap.dedent(patched).lstrip())
+          PY
+
+      - name: Run ByeDPIKit Darwin Smoke Test
         run: |
           mkdir -p /tmp/SmokeTest/Sources
           cat << 'EOF' > /tmp/SmokeTest/Package.swift
@@ -49,21 +166,37 @@ jobs:
 
           cat << 'EOF' > /tmp/SmokeTest/Sources/main.swift
           import Foundation
+          import Darwin
           import ByeDPIKit
 
-          func testRun(port: Int, label: String) {
-              let args = ["-i", "127.0.0.1", "-p", "\(port)", "-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"]
-              print("[\(label)] starting with: \(args)")
-              DispatchQueue.global().async {
-                  ByeDPI.start(args: args) { err in
-                      print("[\(label)] callback -> \(err)")
+          func isOpen(_ port: Int) -> Bool {
+              let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+              guard fd >= 0 else { return false }
+              defer { Darwin.close(fd) }
+              var addr = sockaddr_in()
+              addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+              addr.sin_family = sa_family_t(AF_INET)
+              addr.sin_port = in_port_t(UInt16(port).bigEndian)
+              inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+              let res = withUnsafePointer(to: &addr) {
+                  $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                      Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                   }
               }
-              Thread.sleep(forTimeInterval: 0.4)
-              print("[\(label)] stopping...")
+              return res == 0
+          }
+
+          func testRun(port: Int, label: String) {
+              let args = ["ciadpi", "-i", "127.0.0.1", "-p", "\(port)", "-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"]
+              print("[\(label)] starting \(port)...")
+              ByeDPI.start(args: args) { err in
+                  print("[\(label)] ERROR -> \(err)")
+              }
+              Thread.sleep(forTimeInterval: 0.3)
+              print("[\(label)] port \(port) open = \(isOpen(port))")
               let stopRes = ByeDPI.stop()
               print("[\(label)] stop() -> \(stopRes)")
-              Thread.sleep(forTimeInterval: 0.4)
+              Thread.sleep(forTimeInterval: 0.3)
           }
 
           testRun(port: 1080, label: "Run1_1080")
@@ -71,7 +204,7 @@ jobs:
           testRun(port: 1080, label: "Run3_1080")
           EOF
 
-          swift run --package-path /tmp/SmokeTest || true
+          swift run --package-path /tmp/SmokeTest
 
       - name: Generate AppIcon Assets.xcassets
         run: |
@@ -107,43 +240,37 @@ jobs:
           elif [ -f "AppIcon.svg" ]; then
             rsvg-convert -w 1024 -h 1024 AppIcon.svg -o App/Assets.xcassets/AppIcon.appiconset/icon_1024.png
           else
-            cat << 'SVG' > /tmp/byebyedpi_icon.svg
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-              <rect width="1024" height="1024" fill="#000000"/>
-              <!-- Dove body & wings silhouette -->
-              <g fill="#FFFFFF">
-                <!-- Left wing feathers -->
-                <path d="M445 430 C350 320, 260 225, 195 190 C225 260, 290 340, 390 420 Z"/>
-                <path d="M430 455 C315 365, 210 295, 145 275 C185 335, 265 400, 385 460 Z"/>
-                <path d="M415 485 C295 415, 190 365, 130 360 C175 410, 265 455, 395 495 Z"/>
-                <path d="M410 515 C295 470, 200 445, 145 450 C195 485, 285 515, 405 530 Z"/>
-                <path d="M418 545 C315 525, 230 515, 185 528 C235 552, 315 562, 415 560 Z"/>
-                <!-- Right wing feathers -->
-                <path d="M579 430 C674 320, 764 225, 829 190 C799 260, 734 340, 634 420 Z"/>
-                <path d="M594 455 C709 365, 814 295, 879 275 C839 335, 759 400, 639 460 Z"/>
-                <path d="M609 485 C729 415, 834 365, 894 360 C849 410, 759 455, 629 495 Z"/>
-                <path d="M614 515 C729 470, 824 445, 879 450 C829 485, 739 515, 619 530 Z"/>
-                <path d="M606 545 C709 525, 794 515, 839 528 C789 552, 709 562, 609 560 Z"/>
-                <!-- Tail feathers -->
-                <path d="M455 620 L345 775 L395 805 L480 635 Z"/>
-                <path d="M482 630 L415 825 L470 840 L505 638 Z"/>
-                <path d="M512 635 L485 845 L539 845 L512 635 Z"/>
-                <path d="M542 630 L554 840 L609 825 L519 638 Z"/>
-                <path d="M569 620 L629 805 L679 775 L544 635 Z"/>
-                <!-- Central chest & neck/head -->
-                <path d="M512 250 C470 250, 448 282, 452 325 C455 360, 412 435, 412 525 C412 595, 458 645, 512 645 C566 645, 612 595, 612 525 C612 435, 569 360, 572 325 C576 282, 554 250, 512 250 Z"/>
-                <!-- Beak pointing right -->
-                <path d="M566 292 L610 304 L568 320 Z"/>
-              </g>
-              <!-- Eye -->
-              <circle cx="536" cy="296" r="10" fill="#000000"/>
-              <!-- Apple silhouette cutout in chest -->
-              <g fill="#000000" transform="translate(512,518) scale(0.95)">
-                <path d="M 32 -28 C 22 -28, 12 -22, 5 -22 C -3 -22, -13 -28, -24 -28 C -45 -28, -62 -10, -62 18 C -62 46, -42 78, -24 78 C -15 78, -9 72, 0 72 C 9 72, 15 78, 25 78 C 43 78, 58 48, 60 40 C 42 32, 39 10, 56 -2 C 50 -16, 40 -28, 32 -28 Z"/>
-                <path d="M 4 -34 C 14 -34, 24 -44, 24 -56 C 12 -56, 2 -46, 4 -34 Z"/>
-              </g>
-            </svg>
-            SVG
+            python3 - << 'PY'
+          svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+            <rect width="1024" height="1024" fill="#000000"/>
+            <g fill="#FFFFFF">
+              <path d="M445 430 C350 320, 260 225, 195 190 C225 260, 290 340, 390 420 Z"/>
+              <path d="M430 455 C315 365, 210 295, 145 275 C185 335, 265 400, 385 460 Z"/>
+              <path d="M415 485 C295 415, 190 365, 130 360 C175 410, 265 455, 395 495 Z"/>
+              <path d="M410 515 C295 470, 200 445, 145 450 C195 485, 285 515, 405 530 Z"/>
+              <path d="M418 545 C315 525, 230 515, 185 528 C235 552, 315 562, 415 560 Z"/>
+              <path d="M579 430 C674 320, 764 225, 829 190 C799 260, 734 340, 634 420 Z"/>
+              <path d="M594 455 C709 365, 814 295, 879 275 C839 335, 759 400, 639 460 Z"/>
+              <path d="M609 485 C729 415, 834 365, 894 360 C849 410, 759 455, 629 495 Z"/>
+              <path d="M614 515 C729 470, 824 445, 879 450 C829 485, 739 515, 619 530 Z"/>
+              <path d="M606 545 C709 525, 794 515, 839 528 C789 552, 709 562, 609 560 Z"/>
+              <path d="M455 620 L345 775 L395 805 L480 635 Z"/>
+              <path d="M482 630 L415 825 L470 840 L505 638 Z"/>
+              <path d="M512 635 L485 845 L539 845 L512 635 Z"/>
+              <path d="M542 630 L554 840 L609 825 L519 638 Z"/>
+              <path d="M569 620 L629 805 L679 775 L544 635 Z"/>
+              <path d="M512 250 C470 250, 448 282, 452 325 C455 360, 412 435, 412 525 C412 595, 458 645, 512 645 C566 645, 612 595, 612 525 C612 435, 569 360, 572 325 C576 282, 554 250, 512 250 Z"/>
+              <path d="M566 292 L610 304 L568 320 Z"/>
+            </g>
+            <circle cx="536" cy="296" r="10" fill="#000000"/>
+            <g fill="#000000" transform="translate(512,518) scale(0.95)">
+              <path d="M 32 -28 C 22 -28, 12 -22, 5 -22 C -3 -22, -13 -28, -24 -28 C -45 -28, -62 -10, -62 18 C -62 46, -42 78, -24 78 C -15 78, -9 72, 0 72 C 9 72, 15 78, 25 78 C 43 78, 58 48, 60 40 C 42 32, 39 10, 56 -2 C 50 -16, 40 -28, 32 -28 Z"/>
+              <path d="M 4 -34 C 14 -34, 24 -44, 24 -56 C 12 -56, 2 -46, 4 -34 Z"/>
+            </g>
+          </svg>"""
+          with open("/tmp/byebyedpi_icon.svg", "w") as f:
+              f.write(svg)
+          PY
             rsvg-convert -w 1024 -h 1024 /tmp/byebyedpi_icon.svg -o App/Assets.xcassets/AppIcon.appiconset/icon_1024.png
           fi
 
