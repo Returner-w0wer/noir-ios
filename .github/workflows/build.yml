@@ -590,8 +590,11 @@ jobs:
                   if (!(bbd_direct && bbd_direct[0] == '0')) {
                       int bbd_utun = 0;
                       unsigned int bbd_if = bbd_uplink_ifindex(0, &bbd_utun);
-                      if (bbd_if > 0 && bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6) == 0) {
-                          return 0;
+                      if (bbd_if > 0) {
+                          if (bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6) == 0) {
+                              return 0;
+                          }
+                          LOG(LOG_S, "bbd: direct dns failed for %s, falling back\n", host);
                       }
                   }
               }
