@@ -17,10 +17,32 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Clone SwByeDPI locally
+      - name: Clone SwByeDPI and Tun2SocksKit locally
         run: |
           mkdir -p Vendor
           git clone --depth 1 https://github.com/mIwr/SwByeDPI.git Vendor/SwByeDPI
+          git clone --depth 1 --branch 5.16.0 https://github.com/EbrahimTahernejad/Tun2SocksKit.git Vendor/Tun2SocksKit
+
+          curl -fSL -o /tmp/HevSocks5Tunnel.xcframework.zip "https://github.com/EbrahimTahernejad/Tun2SocksKit/releases/download/5.16.0/HevSocks5Tunnel.xcframework.zip"
+          rm -rf /tmp/hev_extract
+          unzip -q /tmp/HevSocks5Tunnel.xcframework.zip -d /tmp/hev_extract
+          FOUND_XCF=$(find /tmp/hev_extract -maxdepth 3 -name "HevSocks5Tunnel.xcframework" -type d | head -n 1)
+          mv "$FOUND_XCF" Vendor/Tun2SocksKit/HevSocks5Tunnel.xcframework
+
+          python3 - << 'PY'
+          import re
+          path = "Vendor/Tun2SocksKit/Package.swift"
+          with open(path, "r") as f:
+              text = f.read()
+          text = re.sub(
+              r'\.binaryTarget\s*\([^)]*\)',
+              '.binaryTarget(name: "HevSocks5Tunnel", path: "HevSocks5Tunnel.xcframework")',
+              text,
+              flags=re.DOTALL
+          )
+          with open(path, "w") as f:
+              f.write(text)
+          PY
 
       - name: Write Entitlements and project.yml
         run: |
@@ -70,8 +92,7 @@ jobs:
             SwByeDPI:
               path: Vendor/SwByeDPI
             Tun2SocksKit:
-              url: https://github.com/EbrahimTahernejad/Tun2SocksKit.git
-              from: 5.16.0
+              path: Vendor/Tun2SocksKit
           targets:
             ByeByeDPIProxy:
               type: application
