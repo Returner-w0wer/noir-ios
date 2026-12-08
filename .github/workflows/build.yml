@@ -165,9 +165,7 @@ jobs:
                   i += 1
               return any(stack)
 
-          # ------------------------------------------------------------------
-          # 1) Patch conev.c: clean self-pipe wakeup + Darwin poll() stability
-          # ------------------------------------------------------------------
+          # 1) Patch conev.c: self-pipe loop wakeup + Darwin poll() stability
           conev_path = os.path.join(byedpi_dir, "conev.c")
           with open(conev_path, "r") as f:
               conev = f.read()
@@ -267,6 +265,14 @@ jobs:
           conev, n_ls = loop_start_pattern.subn(loop_start_replacement, conev, count=1)
           assert n_ls == 1, "conev.c: failed to patch loop_event entry"
 
+          conev, n_eintr = re.subn(
+              r'if\s*\(\s*get_e\s*\(\s*\)\s*==\s*EINTR\s*\)',
+              'if (get_e() == EINTR || get_e() == 0)',
+              conev,
+              count=1
+          )
+          assert n_eintr == 1, "conev.c: failed to patch get_e() == EINTR"
+
           _, _, le_end = find_func_def_span(conev, "loop_event")
           le_close_idx = le_end - 1
           assert conev[le_close_idx] == "}", "conev.c: unexpected loop_event end"
@@ -285,23 +291,25 @@ jobs:
           with open(conev_path, "w") as f:
               f.write(conev)
 
-          # ------------------------------------------------------------------
-          # 2) Patch proxy.c:
-          #    - IP_BOUND_IF / IPV6_BOUND_IF when a foreign utun is active (fixes Streisand loop)
-          #    - Direct non-blocking UDP DNS via physical interface when utun is active
-          #    - Drop UDP:443 (QUIC) when BYEBYEDPI_BLOCK_QUIC=1 while keeping UDP:53 DNS
-          # ------------------------------------------------------------------
+          # 2) Patch proxy.c (helpers inserted right before resolve(), AFTER all #includes)
           proxy_path = os.path.join(byedpi_dir, "proxy.c")
           with open(proxy_path, "r") as f:
               proxy = f.read()
 
-          apple_helpers = r"""
-          #include "packets.h"
-          #ifdef __APPLE__
-          #include <net/if.h>
+          apple_helpers = r"""#ifdef __APPLE__
+          #include <errno.h>
+          #include <fcntl.h>
           #include <ifaddrs.h>
+          #include <net/if.h>
+          #include <netinet/in.h>
           #include <poll.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/socket.h>
           #include <time.h>
+          #include <unistd.h>
+          #include <arpa/inet.h>
 
           extern int bbd_stop_requested(void);
 
@@ -335,14 +343,16 @@ jobs:
                   int valid_ip = 0;
                   int is_v4 = (fam == AF_INET);
                   if (is_v4) {
-                      uint32_t ip = ntohl(((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr);
+                      const struct sockaddr_in *sin4 = (const struct sockaddr_in *)(const void *)ifa->ifa_addr;
+                      uint32_t ip = ntohl(sin4->sin_addr.s_addr);
                       uint8_t top = (uint8_t)(ip >> 24);
                       uint16_t top16 = (uint16_t)(ip >> 16);
                       if (ip != 0 && top != 127 && top16 != 0xA9FE) {
                           valid_ip = 1;
                       }
                   } else {
-                      const struct in6_addr *a6 = &((const struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
+                      const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)(const void *)ifa->ifa_addr;
+                      const struct in6_addr *a6 = &sin6->sin6_addr;
                       if (!IN6_IS_ADDR_UNSPECIFIED(a6) && !IN6_IS_ADDR_LOOPBACK(a6) && !IN6_IS_ADDR_LINKLOCAL(a6)) {
                           valid_ip = 1;
                       }
@@ -423,8 +433,8 @@ jobs:
               memset(pkt, 0, 12);
               pkt[0] = (uint8_t)(txid >> 8);
               pkt[1] = (uint8_t)(txid & 0xFF);
-              pkt[2] = 0x01; // RD=1
-              pkt[5] = 0x01; // QDCOUNT=1
+              pkt[2] = 0x01;
+              pkt[5] = 0x01;
 
               size_t pos = 12;
               const char *p = host;
@@ -537,10 +547,11 @@ jobs:
               return -1;
           }
           #endif
-          """.strip()
+          """
+          apple_helpers = textwrap.dedent(apple_helpers).lstrip() + "\n"
 
-          assert '#include "packets.h"' in proxy, "proxy.c: missing #include packets.h"
-          proxy = proxy.replace('#include "packets.h"', apple_helpers, 1)
+          res_start, _, _ = find_func_def_span(proxy, "resolve")
+          proxy = proxy[:res_start] + apple_helpers + "\n" + proxy[res_start:]
 
           resolve_pattern = re.compile(
               r'(LOG\s*\(\s*LOG_S\s*,\s*"resolve:\s*%s\\n"\s*,\s*host\s*\)\s*;)',
@@ -548,18 +559,26 @@ jobs:
           )
           resolve_replacement = r"""\1
           #ifdef __APPLE__
-              if (inet_pton(AF_INET, host, &addr->in.sin_addr) == 1) {
-                  addr->in.sin_family = AF_INET;
-                  return 0;
-              }
-              if (params.ipv6 && inet_pton(AF_INET6, host, &addr->in6.sin6_addr) == 1) {
-                  addr->in6.sin6_family = AF_INET6;
-                  return 0;
-              }
-              if (!params.resolve) {
-                  return -1;
-              }
               {
+                  struct in_addr bbd_v4;
+                  if (inet_pton(AF_INET, host, &bbd_v4) == 1) {
+                      memset(addr, 0, sizeof(*addr));
+                      addr->in.sin_len = sizeof(struct sockaddr_in);
+                      addr->in.sin_family = AF_INET;
+                      addr->in.sin_addr = bbd_v4;
+                      return 0;
+                  }
+                  struct in6_addr bbd_v6;
+                  if (params.ipv6 && inet_pton(AF_INET6, host, &bbd_v6) == 1) {
+                      memset(addr, 0, sizeof(*addr));
+                      addr->in6.sin6_len = sizeof(struct sockaddr_in6);
+                      addr->in6.sin6_family = AF_INET6;
+                      addr->in6.sin6_addr = bbd_v6;
+                      return 0;
+                  }
+                  if (!params.resolve) {
+                      return -1;
+                  }
                   int bbd_utun = 0;
                   unsigned int bbd_if = bbd_uplink_ifindex(0, &bbd_utun);
                   if (bbd_utun && bbd_if > 0) {
@@ -570,7 +589,6 @@ jobs:
           proxy, n_res = resolve_pattern.subn(resolve_replacement, proxy, count=1)
           assert n_res == 1, "proxy.c: failed to patch resolve()"
 
-          # Patch remote_sock() via brace-safe span extraction
           _, rs_brace, rs_end = find_func_def_span(proxy, "remote_sock")
           rs_body = proxy[rs_brace:rs_end]
           m_nb = re.search(r'(?:int\s+)?(\w+)\s*=\s*nb_socket\s*\(\s*([^,;]+?)\s*,\s*[^;)]+\)\s*;', rs_body)
@@ -585,7 +603,8 @@ jobs:
               {{
                   int bbd_utun = 0;
                   int bbd_fam = ({fam_expr});
-                  unsigned int bbd_if = bbd_uplink_ifindex(bbd_fam == AF_INET6 ? 1 : 0, &bbd_utun);
+                  int bbd_prefer_v6 = (bbd_fam == AF_INET6 && !IN6_IS_ADDR_V4MAPPED(&dst->in6.sin6_addr)) ? 1 : 0;
+                  unsigned int bbd_if = bbd_uplink_ifindex(bbd_prefer_v6, &bbd_utun);
                   if (bbd_utun && bbd_if > 0) {{
                       if (bbd_fam == AF_INET) {{
                           setsockopt({fd_var}, IPPROTO_IP, IP_BOUND_IF, &bbd_if, sizeof(bbd_if));
@@ -598,7 +617,6 @@ jobs:
           ins_abs = rs_brace + ins_rel
           proxy = proxy[:ins_abs] + bound_if_snippet + proxy[ins_abs:]
 
-          # Patch on_udp_tunnel() via brace-safe span extraction
           _, ut_brace, ut_end = find_func_def_span(proxy, "on_udp_tunnel")
           ut_body = proxy[ut_brace:ut_end]
           m_s5u = re.search(
@@ -629,9 +647,7 @@ jobs:
           with open(proxy_path, "w") as f:
               f.write(proxy)
 
-          # ------------------------------------------------------------------
           # 3) Check desync.c for Darwin AF_INET6 IP_TTL safety
-          # ------------------------------------------------------------------
           desync_path = os.path.join(byedpi_dir, "desync.c")
           with open(desync_path, "r") as f:
               desync = f.read()
@@ -657,9 +673,7 @@ jobs:
                       f.write(desync)
                   print("Patched desync.c with bbd_set_ttl")
 
-          # ------------------------------------------------------------------
           # 4) Write clean ciadpi_bridge.c
-          # ------------------------------------------------------------------
           bridge_path = os.path.join(root, "ciadpi_bridge.c")
           patched = """#include <signal.h>
           #include <string.h>
@@ -800,6 +814,15 @@ jobs:
           import Darwin
           import ByeDPIKit
 
+          final class SafeErrorBox: @unchecked Sendable {
+              private let lock = NSLock()
+              private var storage: String?
+              var value: String? {
+                  get { lock.lock(); defer { lock.unlock() }; return storage }
+                  set { lock.lock(); storage = newValue; lock.unlock() }
+              }
+          }
+
           func connectSocket(_ port: Int) -> Int32 {
               let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
               guard fd >= 0 else { return -1 }
@@ -837,17 +860,17 @@ jobs:
 
           func runCycle(port: Int, label: String, extra: [String], holdClientOpen: Bool) {
               let args = ["ciadpi", "-i", "127.0.0.1", "-p", "\(port)"] + extra
-              var callbackErr: String? = nil
+              let errBox = SafeErrorBox()
               let t = Thread {
                   ByeDPI.start(args: args) { err in
                       let m = Mirror(reflecting: err)
                       if m.displayStyle == .optional && m.children.isEmpty { return }
-                      callbackErr = String(describing: err)
+                      errBox.value = String(describing: err)
                   }
               }
               t.start()
               Thread.sleep(forTimeInterval: 0.25)
-              assert(callbackErr == nil, "[\(label)] start error: \(callbackErr!)")
+              assert(errBox.value == nil, "[\(label)] start error: \(errBox.value!)")
               let ok = testSocks5Handshake(port)
               assert(ok, "[\(label)] SOCKS5 handshake failed on port \(port)")
 

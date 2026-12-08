@@ -59,7 +59,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let filterMode = readString("filterMode") ?? "Нет"
         let enabledDomains = readStringArray("enabledDomains") ?? []
 
-        // iOS 18+ корректно маршрутизирует локальный loopback для Tunnel <-> Proxy; на iOS < 18 используем IP интерфейса или 198.18.0.1
         let bindIP: String
         if ["127.0.0.1", "::1", "0.0.0.0", "::"].contains(configIP) {
             if ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 18, minorVersion: 0, patchVersion: 0)) {
@@ -271,8 +270,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             i += 1
         }
 
+        let globalPrefixes = ["-b", "-c", "-g", "-I", "--buf-size", "--max-conn", "--def-ttl", "--conn-ip"]
+        let globalExact: Set<String> = ["-N", "--no-domain", "-X", "--no-ipv6", "-W", "--wait-send"]
+        var globals: [String] = []
+        var groupedTokens: [String] = []
+        var k = 0
+        while k < result.count {
+            let tok = result[k]
+            if globalExact.contains(tok) {
+                globals.append(tok)
+                k += 1
+            } else if globalPrefixes.contains(where: { tok.hasPrefix($0) }) {
+                globals.append(tok)
+                if (tok == "-b" || tok == "-c" || tok == "-g" || tok == "-I") && k + 1 < result.count && !result[k + 1].hasPrefix("-") {
+                    globals.append(result[k + 1])
+                    k += 2
+                } else {
+                    k += 1
+                }
+            } else {
+                groupedTokens.append(tok)
+                k += 1
+            }
+        }
+
         var groups: [[String]] = [[]]
-        for tok in result {
+        for tok in groupedTokens {
             if tok.hasPrefix("-A") || tok.hasPrefix("--auto") {
                 groups[groups.count - 1].append(tok)
                 groups.append([])
@@ -280,19 +303,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 groups[groups.count - 1].append(tok)
             }
         }
-        let actionPrefixes = ["-s", "-d", "-o", "-q", "-r", "-M", "-e", "-m", "--split", "--disorder", "--oob", "--disoob", "--tlsrec", "--mod-http", "--oob-data", "--tlsminor"]
-        var cleaned: [String] = []
+        let actionPrefixes = ["-s", "-d", "-o", "-q", "-r", "-M", "-e", "-m", "-a", "--split", "--disorder", "--oob", "--disoob", "--tlsrec", "--mod-http", "--oob-data", "--tlsminor", "--udp-fake"]
+        var cleanedGroups: [String] = []
         for grp in groups where !grp.isEmpty {
             let hasAction = grp.contains { tok in actionPrefixes.contains { tok.hasPrefix($0) } }
-            let hasGlobal = grp.contains { tok in tok.hasPrefix("-b") || tok.hasPrefix("-c") || tok.hasPrefix("-g") || tok == "-N" || tok == "-X" || tok.hasPrefix("-I") }
-            if !grp.allSatisfy({ $0.hasPrefix("-A") || $0.hasPrefix("--auto") }) && (hasAction || hasGlobal) {
-                cleaned.append(contentsOf: grp)
+            if hasAction {
+                cleanedGroups.append(contentsOf: grp)
             }
         }
-        while let first = cleaned.first, first.hasPrefix("-A") || first.hasPrefix("--auto") {
-            cleaned.removeFirst()
+        while let first = cleanedGroups.first, first.hasPrefix("-A") || first.hasPrefix("--auto") {
+            cleanedGroups.removeFirst()
         }
-        return cleaned
+        return globals + cleanedGroups
     }
 
     private func extractSLDs(from domains: [String]) -> [String] {
@@ -317,7 +339,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func tokenize(_ input: String) -> [String] {
-        var tokens: [String] = []
+        var rawTokens: [String] = []
         var current = ""
         var quote: Character? = nil
         var escaped = false
@@ -330,13 +352,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             if ch == "\"" || ch == "'" { quote = ch; continue }
             if ch.isWhitespace {
-                if !current.isEmpty { tokens.append(current); current.removeAll() }
+                if !current.isEmpty { rawTokens.append(current); current.removeAll() }
             } else {
                 current.append(ch)
             }
         }
-        if !current.isEmpty { tokens.append(current) }
-        return tokens
+        if !current.isEmpty { rawTokens.append(current) }
+
+        var merged: [String] = []
+        var idx = 0
+        while idx < rawTokens.count {
+            var tok = rawTokens[idx]
+            if tok.hasPrefix("-H:") || tok.hasPrefix("-j:") {
+                var j = idx + 1
+                while j < rawTokens.count && !rawTokens[j].hasPrefix("-") {
+                    tok += " " + rawTokens[j]
+                    j += 1
+                }
+                merged.append(tok)
+                idx = j
+                continue
+            }
+            merged.append(tok)
+            idx += 1
+        }
+        return merged
     }
 
     private static func isPortOpen(host: String, port: Int) -> Bool {
