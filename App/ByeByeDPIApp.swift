@@ -921,8 +921,8 @@ actor ByeDPIEngine {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss.SSS"
         logs.append("[\(fmt.string(from: Date()))] \(line)")
-        if logs.count > 800 {
-            logs.removeFirst(logs.count - 800)
+        if logs.count > 3000 {
+            logs.removeFirst(logs.count - 3000)
         }
     }
 
@@ -958,7 +958,7 @@ actor ByeDPIEngine {
             .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        for line in lines.suffix(200) {
+        for line in lines {
             log("ciadpi: \(line)")
         }
     }
@@ -1501,7 +1501,7 @@ final class AppStore: ObservableObject {
         var lines: [String] = [
             "Устройство: \(device.model)",
             "Версия iOS: \(device.systemVersion)",
-            "Версия приложения: 1.8.4",
+            "Версия приложения: 1.8.5",
             "Tunnel-расширение: \(hasTunnelExtension ? "встроено" : "нет (Proxy-сборка)")",
             "",
             "Настройки приложения",
