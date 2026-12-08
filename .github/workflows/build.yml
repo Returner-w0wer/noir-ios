@@ -22,16 +22,18 @@ jobs:
           mkdir -p Vendor
           git clone --depth 1 https://github.com/mIwr/SwByeDPI.git Vendor/SwByeDPI
 
-          python3 - << 'PY'
-          path = "Vendor/SwByeDPI/Sources/ByeDPIC/ciadpi_bridge.c"
-          with open(path, "r") as f:
-              src = f.read()
+          echo "=== ciadpi_main.c clear_params / returns ==="
+          grep -n -C 5 "clear_params\|return -2\|return -1" Vendor/SwByeDPI/Sources/ByeDPIC/byedpi/ciadpi_main.c || true
 
+          python3 - << 'PY'
+          import textwrap
+          path = "Vendor/SwByeDPI/Sources/ByeDPIC/ciadpi_bridge.c"
           patched = """#include <signal.h>
           #include <string.h>
           #include <unistd.h>
           #include <getopt.h>
           #include <fcntl.h>
+          #include <pthread.h>
           #include <sys/socket.h>
           #include <sys/time.h>
 
@@ -40,6 +42,10 @@ jobs:
 
           extern int server_fd;
           extern int optreset;
+
+          static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
+          static pthread_cond_t g_state_cond = PTHREAD_COND_INITIALIZER;
+          static int g_ciadpi_active = 0;
           static volatile int g_stop_requested = 0;
 
           struct params default_params = {
@@ -64,34 +70,58 @@ jobs:
           }
 
           int start_proxy(int argc, char **argv) {
-              if (server_fd > 0) {
+              pthread_mutex_lock(&g_state_lock);
+              if (server_fd > 0 || g_ciadpi_active) {
+                  pthread_mutex_unlock(&g_state_lock);
                   LOG(LOG_S, "proxy already running");
                   return -1;
               }
-              signal(SIGPIPE, SIG_IGN);
+              g_ciadpi_active = 1;
               g_stop_requested = 0;
-              reset_params();
+              pthread_mutex_unlock(&g_state_lock);
+
+              signal(SIGPIPE, SIG_IGN);
               optind = 1;
               optreset = 1;
 
               LOG(LOG_S, "starting proxy with %d args", argc);
               int result = ciadpi_main(argc, argv);
               LOG(LOG_S, "proxy return code %d (stop=%d)", result, g_stop_requested);
-              if (g_stop_requested) {
+
+              int stopped = g_stop_requested;
+              pthread_mutex_lock(&g_state_lock);
+              g_ciadpi_active = 0;
+              pthread_cond_broadcast(&g_state_cond);
+              pthread_mutex_unlock(&g_state_lock);
+
+              if (stopped) {
                   return 0;
               }
               return result;
           }
 
           int proxy_running(void) {
-              return server_fd > 0 ? 1 : 0;
+              return (server_fd > 0 || g_ciadpi_active) ? 1 : 0;
+          }
+
+          static void wait_ciadpi_exit(void) {
+              struct timespec ts;
+              clock_gettime(CLOCK_REALTIME, &ts);
+              ts.tv_sec += 1;
+              pthread_mutex_lock(&g_state_lock);
+              while (g_ciadpi_active) {
+                  if (pthread_cond_timedwait(&g_state_cond, &g_state_lock, &ts) != 0) {
+                      break;
+                  }
+              }
+              pthread_mutex_unlock(&g_state_lock);
           }
 
           int stop_proxy(void) {
               g_stop_requested = 1;
               LOG(LOG_S, "send shutdown to proxy");
               if (server_fd <= 0) {
-                  LOG(LOG_S, "proxy is not running");
+                  wait_ciadpi_exit();
                   return 0;
               }
               struct sockaddr_in addr;
@@ -120,26 +150,26 @@ jobs:
                   }
                   close(sock);
               }
-              usleep(60000);
+              usleep(50000);
               if (server_fd > 0) {
                   close(server_fd);
                   server_fd = -1;
               }
+              wait_ciadpi_exit();
               return 0;
           }
 
           int stop_proxy_tun(void) {
               g_stop_requested = 1;
-              if (server_fd <= 0) {
-                  return 0;
+              if (server_fd > 0) {
+                  shutdown(server_fd, SHUT_RDWR);
+                  close(server_fd);
+                  server_fd = -1;
               }
-              shutdown(server_fd, SHUT_RDWR);
-              close(server_fd);
-              server_fd = -1;
+              wait_ciadpi_exit();
               return 0;
           }
           """
-          import textwrap
           with open(path, "w") as f:
               f.write(textwrap.dedent(patched).lstrip())
           PY
@@ -186,22 +216,23 @@ jobs:
               return res == 0
           }
 
-          func testRun(port: Int, label: String) {
-              let args = ["ciadpi", "-i", "127.0.0.1", "-p", "\(port)", "-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"]
+          func testRun(port: Int, label: String, extra: [String]) {
+              let args = ["ciadpi", "-i", "127.0.0.1", "-p", "\(port)"] + extra
               print("[\(label)] starting \(port)...")
               ByeDPI.start(args: args) { err in
-                  print("[\(label)] ERROR -> \(err)")
+                  print("[\(label)] CALLBACK -> \(err)")
               }
-              Thread.sleep(forTimeInterval: 0.3)
+              Thread.sleep(forTimeInterval: 0.35)
               print("[\(label)] port \(port) open = \(isOpen(port))")
               let stopRes = ByeDPI.stop()
               print("[\(label)] stop() -> \(stopRes)")
-              Thread.sleep(forTimeInterval: 0.3)
+              Thread.sleep(forTimeInterval: 0.25)
           }
 
-          testRun(port: 1080, label: "Run1_1080")
-          testRun(port: 11080, label: "Run2_11080")
-          testRun(port: 1080, label: "Run3_1080")
+          testRun(port: 1080, label: "Run1_1080", extra: ["-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"])
+          testRun(port: 11080, label: "Run2_Strat1", extra: ["-b40960", "-Ku", "-V443", "-a5", "-t6", "-n", "www.google.com", "-An", "-Kt,h", "-H:youtube.com youtu.be", "-o1", "-s1+s", "-r-9+se", "-An"])
+          testRun(port: 11081, label: "Run3_Strat13", extra: ["-b40960", "-Kt,h", "-H:youtube.com youtu.be", "-o1", "-s1+s", "-r-9+se", "-An"])
+          testRun(port: 1080, label: "Run4_Restart1080", extra: ["-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"])
           EOF
 
           swift run --package-path /tmp/SmokeTest
