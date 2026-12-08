@@ -24,14 +24,146 @@ jobs:
           git clone --depth 1 https://github.com/mIwr/SwByeDPI.git Vendor/SwByeDPI
           git clone --depth 1 https://github.com/EbrahimTahernejad/Tun2SocksKit.git Vendor/Tun2SocksKit
 
-          echo "=== Inspect ByeDPIC files ==="
-          ls -la Vendor/SwByeDPI/Sources/ByeDPIC Vendor/SwByeDPI/Sources/ByeDPIC/byedpi || true
-
           python3 - << 'PY'
           import os, re, textwrap
 
           root = "Vendor/SwByeDPI/Sources/ByeDPIC"
           byedpi_dir = os.path.join(root, "byedpi")
+
+          def find_matching_brace(src, open_pos):
+              depth = 0
+              i = open_pos
+              n = len(src)
+              while i < n:
+                  ch = src[i]
+                  if ch == "/" and i + 1 < n and src[i + 1] == "/":
+                      nl = src.find("\n", i + 2)
+                      i = n if nl == -1 else nl + 1
+                      continue
+                  if ch == "/" and i + 1 < n and src[i + 1] == "*":
+                      end_c = src.find("*/", i + 2)
+                      i = n if end_c == -1 else end_c + 2
+                      continue
+                  if ch == '"':
+                      i += 1
+                      while i < n:
+                          if src[i] == "\\":
+                              i += 2
+                              continue
+                          if src[i] == '"':
+                              break
+                          i += 1
+                      i += 1
+                      continue
+                  if ch == "'":
+                      i += 1
+                      while i < n:
+                          if src[i] == "\\":
+                              i += 2
+                              continue
+                          if src[i] == "'":
+                              break
+                          i += 1
+                      i += 1
+                      continue
+                  if ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return i + 1
+                  i += 1
+              raise AssertionError("Unclosed brace in C source")
+
+          def find_func_def_span(src, func_name):
+              m = re.search(rf'\b{re.escape(func_name)}\s*\([^;{{}}]*\)\s*\{{', src, re.MULTILINE)
+              assert m, f"Function definition not found: {func_name}"
+              brace_open = src.find("{", m.start())
+              brace_end = find_matching_brace(src, brace_open)
+              return m.start(), brace_open, brace_end
+
+          def skip_statement_or_block(src, pos):
+              i = pos
+              n = len(src)
+              while i < n and src[i].isspace():
+                  i += 1
+              if i < n and src[i] == "{":
+                  return find_matching_brace(src, i)
+              while i < n:
+                  if src[i] == '"':
+                      i += 1
+                      while i < n:
+                          if src[i] == "\\":
+                              i += 2
+                              continue
+                          if src[i] == '"':
+                              break
+                          i += 1
+                  elif src[i] == ";":
+                      return i + 1
+                  i += 1
+              return pos
+
+          def skip_following_if(src, pos, cond_regex=None):
+              i = pos
+              while i < len(src) and src[i].isspace():
+                  i += 1
+              if not src[i:].startswith("if"):
+                  return pos
+              m = re.match(r'if\s*\(', src[i:])
+              if not m:
+                  return pos
+              p_open = i + m.end() - 1
+              depth = 0
+              j = p_open
+              while j < len(src):
+                  if src[j] == "(":
+                      depth += 1
+                  elif src[j] == ")":
+                      depth -= 1
+                      if depth == 0:
+                          break
+                  j += 1
+              if depth != 0:
+                  return pos
+              cond_text = src[p_open + 1:j]
+              if cond_regex and not re.search(cond_regex, cond_text):
+                  return pos
+              return skip_statement_or_block(src, j + 1)
+
+          def is_inside_loop(prefix):
+              stack = []
+              i = 0
+              n = len(prefix)
+              while i < n:
+                  ch = prefix[i]
+                  if ch == "/" and i + 1 < n and prefix[i + 1] == "/":
+                      nl = prefix.find("\n", i + 2)
+                      i = n if nl == -1 else nl + 1
+                      continue
+                  if ch == "/" and i + 1 < n and prefix[i + 1] == "*":
+                      end_c = prefix.find("*/", i + 2)
+                      i = n if end_c == -1 else end_c + 2
+                      continue
+                  if ch == '"':
+                      i += 1
+                      while i < n:
+                          if prefix[i] == "\\":
+                              i += 2
+                              continue
+                          if prefix[i] == '"':
+                              break
+                          i += 1
+                      i += 1
+                      continue
+                  if ch == "{":
+                      head = prefix[max(0, i - 160):i]
+                      loop_kw = bool(re.search(r'\b(while|for|do)\b[^{};]*$', head))
+                      stack.append(loop_kw)
+                  elif ch == "}" and stack:
+                      stack.pop()
+                  i += 1
+              return any(stack)
 
           # ------------------------------------------------------------------
           # 1) Patch conev.c: clean self-pipe wakeup + Darwin poll() stability
@@ -135,11 +267,10 @@ jobs:
           conev, n_ls = loop_start_pattern.subn(loop_start_replacement, conev, count=1)
           assert n_ls == 1, "conev.c: failed to patch loop_event entry"
 
-          loop_end_pattern = re.compile(
-              r'(\n\}\s*\n\s*struct\s+buffer\s*\*buff_pop)',
-              re.MULTILINE
-          )
-          loop_end_replacement = """
+          _, _, le_end = find_func_def_span(conev, "loop_event")
+          le_close_idx = le_end - 1
+          assert conev[le_close_idx] == "}", "conev.c: unexpected loop_event end"
+          loop_cleanup = """
           #ifndef _WIN32
               pthread_mutex_lock(&g_bbd_pool_lock);
               g_bbd_active_pool = NULL;
@@ -148,22 +279,8 @@ jobs:
               pthread_mutex_unlock(&g_bbd_pool_lock);
               if (bbd_wr >= 0) close(bbd_wr);
           #endif
-          }\\1"""
-          # Adjust carefully: put cleanup before final brace of loop_event
-          loop_end_replacement = """
-          #ifndef _WIN32
-              pthread_mutex_lock(&g_bbd_pool_lock);
-              g_bbd_active_pool = NULL;
-              int bbd_wr = g_bbd_wake_wr;
-              g_bbd_wake_wr = -1;
-              pthread_mutex_unlock(&g_bbd_pool_lock);
-              if (bbd_wr >= 0) close(bbd_wr);
-          #endif
-          }
-
-          struct buffer *buff_pop"""
-          conev, n_le = re.subn(r'\}\s*\n+\s*struct\s+buffer\s*\*buff_pop', loop_end_replacement, conev, count=1)
-          assert n_le == 1, "conev.c: failed to patch loop_event exit"
+          """
+          conev = conev[:le_close_idx] + loop_cleanup + conev[le_close_idx:]
 
           with open(conev_path, "w") as f:
               f.write(conev)
@@ -453,55 +570,61 @@ jobs:
           proxy, n_res = resolve_pattern.subn(resolve_replacement, proxy, count=1)
           assert n_res == 1, "proxy.c: failed to patch resolve()"
 
-          # Patch remote_sock() to bind IP_BOUND_IF / IPV6_BOUND_IF when foreign utun is active
-          remote_sock_pos = proxy.find("remote_sock(")
-          assert remote_sock_pos != -1, "proxy.c: remote_sock not found"
-          nb_pattern = re.compile(
-              r'(int\s+(\w+)\s*=\s*nb_socket\s*\([^;]+\)\s*;\s*\n\s*if\s*\(\s*\2\s*<\s*0\s*\)\s*\{\s*\n\s*return\s+-1\s*;\s*\n\s*\})',
-              re.MULTILINE
-          )
-          m_nb = nb_pattern.search(proxy, remote_sock_pos)
-          assert m_nb, "proxy.c: failed to match nb_socket in remote_sock"
-          fd_var = m_nb.group(2)
-          bound_if_snippet = f"""{m_nb.group(1)}
+          # Patch remote_sock() via brace-safe span extraction
+          _, rs_brace, rs_end = find_func_def_span(proxy, "remote_sock")
+          rs_body = proxy[rs_brace:rs_end]
+          m_nb = re.search(r'(?:int\s+)?(\w+)\s*=\s*nb_socket\s*\(\s*([^,;]+?)\s*,\s*[^;)]+\)\s*;', rs_body)
+          if not m_nb:
+              print("=== remote_sock body ===\n" + rs_body)
+              raise AssertionError("proxy.c: failed to match nb_socket in remote_sock")
+          fd_var = m_nb.group(1)
+          fam_expr = m_nb.group(2).strip()
+          ins_rel = skip_following_if(rs_body, m_nb.end(), rf'\b{re.escape(fd_var)}\b\s*<\s*0')
+          bound_if_snippet = f"""
           #ifdef __APPLE__
               {{
                   int bbd_utun = 0;
-                  int bbd_v6 = (src->sa.sa_family == AF_INET6) ? 1 : 0;
-                  unsigned int bbd_if = bbd_uplink_ifindex(bbd_v6, &bbd_utun);
+                  int bbd_fam = ({fam_expr});
+                  unsigned int bbd_if = bbd_uplink_ifindex(bbd_fam == AF_INET6 ? 1 : 0, &bbd_utun);
                   if (bbd_utun && bbd_if > 0) {{
-                      if (src->sa.sa_family == AF_INET) {{
+                      if (bbd_fam == AF_INET) {{
                           setsockopt({fd_var}, IPPROTO_IP, IP_BOUND_IF, &bbd_if, sizeof(bbd_if));
-                      }} else if (src->sa.sa_family == AF_INET6) {{
+                      }} else if (bbd_fam == AF_INET6) {{
                           setsockopt({fd_var}, IPPROTO_IPV6, IPV6_BOUND_IF, &bbd_if, sizeof(bbd_if));
                       }}
                   }}
               }}
           #endif"""
-          proxy = proxy[:m_nb.start()] + bound_if_snippet + proxy[m_nb.end():]
+          ins_abs = rs_brace + ins_rel
+          proxy = proxy[:ins_abs] + bound_if_snippet + proxy[ins_abs:]
 
-          # Patch on_udp_tunnel() to drop UDP:443 QUIC when BYEBYEDPI_BLOCK_QUIC=1
-          udp_tun_pos = proxy.find("on_udp_tunnel(")
-          assert udp_tun_pos != -1, "proxy.c: on_udp_tunnel not found"
-          s5_udp_pattern = re.compile(
-              r'(int\s+\w+\s*=\s*s5_get_addr\s*\(\s*[^;]+\)\s*;\s*\n(?:\s*if\s*\([^)]+\)\s*(?:\{[^}]*\}|[^\n]+)\s*\n))',
-              re.MULTILINE
+          # Patch on_udp_tunnel() via brace-safe span extraction
+          _, ut_brace, ut_end = find_func_def_span(proxy, "on_udp_tunnel")
+          ut_body = proxy[ut_brace:ut_end]
+          m_s5u = re.search(
+              r'(?:(?:int|ssize_t|size_t)\s+)?(?:(\w+)\s*=\s*)?s5_get_addr\s*\(\s*[^,]+,\s*[^,]+,\s*&\s*(\w+)\s*,\s*[^)]+\)\s*;',
+              ut_body
           )
-          m_s5u = s5_udp_pattern.search(proxy, udp_tun_pos)
-          assert m_s5u, "proxy.c: failed to match s5_get_addr in on_udp_tunnel"
-          pre_snippet = proxy[udp_tun_pos:m_s5u.start()]
-          in_loop = ("while" in pre_snippet) or ("for (" in pre_snippet) or ("for(" in pre_snippet)
-          drop_stmt = "continue;" if in_loop else "return 0;"
-          quic_drop = f"""{m_s5u.group(1)}#ifdef __APPLE__
-                  {{
-                      const char *bq = getenv("BYEBYEDPI_BLOCK_QUIC");
-                      if (bq && bq[0] == '1' && ntohs(dst.in.sin_port) == 443) {{
-                          {drop_stmt}
-                      }}
+          if not m_s5u:
+              print("=== on_udp_tunnel body ===\n" + ut_body)
+              raise AssertionError("proxy.c: failed to match s5_get_addr in on_udp_tunnel")
+          addr_var = m_s5u.group(2)
+          ut_ins_rel = skip_following_if(ut_body, m_s5u.end())
+          drop_stmt = "continue;" if is_inside_loop(ut_body[:ut_ins_rel]) else "return 0;"
+          quic_drop = f"""
+          #ifdef __APPLE__
+              {{
+                  const char *bq = getenv("BYEBYEDPI_BLOCK_QUIC");
+                  uint16_t bbd_port = ({addr_var}.sa.sa_family == AF_INET6)
+                      ? ntohs({addr_var}.in6.sin6_port)
+                      : ntohs({addr_var}.in.sin_port);
+                  if (bq && bq[0] == '1' && bbd_port == 443) {{
+                      {drop_stmt}
                   }}
-          #endif
-          """
-          proxy = proxy[:m_s5u.start()] + quic_drop + proxy[m_s5u.end():]
+              }}
+          #endif"""
+          ut_ins_abs = ut_brace + ut_ins_rel
+          proxy = proxy[:ut_ins_abs] + quic_drop + proxy[ut_ins_abs:]
 
           with open(proxy_path, "w") as f:
               f.write(proxy)
@@ -514,13 +637,9 @@ jobs:
               desync = f.read()
 
           if "IPV6_UNICAST_HOPS" not in desync:
-              # Only patch if upstream didn't already support IPV6_UNICAST_HOPS
               ttl_pat = re.compile(r'setsockopt\s*\(\s*(\w+)\s*,\s*IPPROTO_IP\s*,\s*IP_TTL\s*,\s*&(\w+)\s*,\s*sizeof\s*\(\s*\2\s*\)\s*\)')
               if ttl_pat.search(desync):
-                  def _ttl_repl(m):
-                      sfd_v, ttl_v = m.group(1), m.group(2)
-                      return f"bbd_set_ttl({sfd_v}, {ttl_v})"
-                  desync = ttl_pat.sub(_ttl_repl, desync)
+                  desync = ttl_pat.sub(lambda m: f"bbd_set_ttl({m.group(1)}, {m.group(2)})", desync)
                   ttl_helper = """
           static int bbd_set_ttl(int sfd, int ttl) {
               struct sockaddr_storage ss;
@@ -531,7 +650,9 @@ jobs:
               return setsockopt(sfd, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
           }
           """.strip()
-                  desync = desync.replace('#include "error.h"', '#include "error.h"\n' + ttl_helper, 1)
+                  m_setttl = re.search(r'(?:static\s+)?int\s+setttl\s*\(', desync)
+                  assert m_setttl, "desync.c: setttl definition not found"
+                  desync = desync[:m_setttl.start()] + ttl_helper + "\n\n" + desync[m_setttl.start():]
                   with open(desync_path, "w") as f:
                       f.write(desync)
                   print("Patched desync.c with bbd_set_ttl")
@@ -745,7 +866,6 @@ jobs:
               Thread.sleep(forTimeInterval: 0.05)
           }
 
-          // 5 rapid restarts on the EXACT same port with open client sockets held during stop()
           for i in 1...5 {
               runCycle(
                   port: 11095,
