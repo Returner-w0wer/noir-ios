@@ -26,104 +26,152 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        signal(SIGPIPE, SIG_IGN)
+
+        let protoCfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
         let shared = UserDefaults(suiteName: Self.appGroupID)
-        let configIP = (options?["listenIP"] as? String) ?? shared?.string(forKey: "bbdpi.listenIP") ?? "127.0.0.1"
-        let port = (options?["port"] as? Int) ?? {
-            let p = shared?.integer(forKey: "bbdpi.port") ?? 0
-            return p > 0 ? p : 1080
-        }()
-        let strategy = (options?["strategy"] as? String)
-            ?? shared?.string(forKey: "bbdpi.strategy")
-            ?? #"-b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -An"#
 
-        let useIPv6 = shared?.bool(forKey: "bbdpi.ipv6") ?? false
-        let blockQUIC = shared?.object(forKey: "bbdpi.blockQUIC") as? Bool ?? true
-        let useSystemDNS = shared?.bool(forKey: "bbdpi.dnsSystem") ?? false
-        let dnsIP = shared?.string(forKey: "bbdpi.dnsIP") ?? "1.1.1.1"
-        let compatFallback = shared?.object(forKey: "bbdpi.compatFallback") as? Bool ?? true
-        let filterMode = shared?.string(forKey: "bbdpi.filterMode") ?? "Нет"
-        let enabledDomains = shared?.stringArray(forKey: "bbdpi.enabledDomains") ?? []
+        func readString(_ key: String) -> String? {
+            (options?[key] as? String) ?? (protoCfg?[key] as? String) ?? shared?.string(forKey: "bbdpi.\(key)")
+        }
+        func readInt(_ key: String) -> Int? {
+            (options?[key] as? Int) ?? (protoCfg?[key] as? Int) ?? {
+                let v = shared?.integer(forKey: "bbdpi.\(key)") ?? 0
+                return v > 0 ? v : nil
+            }()
+        }
+        func readBool(_ key: String) -> Bool? {
+            (options?[key] as? Bool) ?? (protoCfg?[key] as? Bool) ?? (shared?.object(forKey: "bbdpi.\(key)") as? Bool)
+        }
+        func readStringArray(_ key: String) -> [String]? {
+            (options?[key] as? [String]) ?? (protoCfg?[key] as? [String]) ?? shared?.stringArray(forKey: "bbdpi.\(key)")
+        }
 
-        // NetworkExtension на iOS сбрасывает пакеты на 127.0.0.1, поэтому подставляем локальный IP интерфейса
-        let physicalIP = Self.detectInterfaceIPv4()
+        let configIP = readString("listenIP") ?? "127.0.0.1"
+        let port = readInt("port") ?? 1080
+        let strategy = readString("strategy")
+            ?? #"-b32768 -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-5+se -At,r,s -Kt,h -s1+s -r1+s -At,r,s"#
+
+        let useIPv6 = readBool("ipv6") ?? false
+        let blockQUIC = readBool("blockQUIC") ?? true
+        let useSystemDNS = readBool("dnsSystem") ?? false
+        let dnsIP = readString("dnsIP") ?? "1.1.1.1"
+        let filterMode = readString("filterMode") ?? "Нет"
+        let enabledDomains = readStringArray("enabledDomains") ?? []
+
+        // iOS 18+ корректно маршрутизирует локальный loopback для Tunnel <-> Proxy; на iOS < 18 используем IP интерфейса или 198.18.0.1
         let bindIP: String
         if ["127.0.0.1", "::1", "0.0.0.0", "::"].contains(configIP) {
-            bindIP = physicalIP ?? "198.18.0.1"
+            if ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 18, minorVersion: 0, patchVersion: 0)) {
+                bindIP = "127.0.0.1"
+            } else {
+                bindIP = Self.detectInterfaceIPv4() ?? "198.18.0.1"
+            }
         } else {
             bindIP = configIP
         }
 
-        let bbdArgs = buildByeDPIArgs(
-            bindIP: bindIP,
-            outboundIP: physicalIP,
-            port: port,
-            strategy: strategy,
-            useIPv6: useIPv6,
-            filterMode: filterMode,
-            enabledDomains: enabledDomains,
-            sanitizeDarwin: compatFallback
-        )
-
-        let errorBox = ErrorBox()
-        DispatchQueue.global(qos: .userInitiated).async {
-            ByeDPI.start(args: bbdArgs) { rawErr in
-                let mirror = Mirror(reflecting: rawErr)
-                if mirror.displayStyle == .optional && mirror.children.isEmpty { return }
-                errorBox.value = String(describing: rawErr)
-            }
+        setenv("BYEBYEDPI_IN_TUNNEL", "1", 1)
+        setenv("BYEBYEDPI_BLOCK_QUIC", blockQUIC ? "1" : "0", 1)
+        if !useSystemDNS && !dnsIP.isEmpty && dnsIP != "Системный" {
+            setenv("BYEBYEDPI_DNS_IP", dnsIP, 1)
         }
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self else { return }
-            if let err = errorBox.value {
-                _ = ByeDPI.forceStop()
-                completionHandler(NSError(domain: "ByeByeDPI", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.2")
+        settings.mtu = 1500
+
+        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
+        ipv4.includedRoutes = [NEIPv4Route.default()]
+        ipv4.excludedRoutes = [
+            NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
+            NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
+            NEIPv4Route(destinationAddress: "100.64.0.0", subnetMask: "255.192.0.0"),
+            NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
+            NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"),
+            NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0")
+        ]
+        settings.ipv4Settings = ipv4
+
+        if useIPv6 {
+            let ipv6 = NEIPv6Settings(addresses: ["fd00::1"], networkPrefixLengths: [64])
+            ipv6.includedRoutes = [NEIPv6Route.default()]
+            ipv6.excludedRoutes = [
+                NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128),
+                NEIPv6Route(destinationAddress: "fc00::", networkPrefixLength: 7),
+                NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10)
+            ]
+            settings.ipv6Settings = ipv6
+        }
+
+        if !useSystemDNS && !dnsIP.isEmpty && dnsIP != "Системный" {
+            let dnsSettings = NEDNSSettings(servers: [dnsIP])
+            dnsSettings.matchDomains = [""]
+            settings.dnsSettings = dnsSettings
+        } else {
+            settings.dnsSettings = nil
+        }
+
+        setTunnelNetworkSettings(settings) { error in
+            if let error {
+                completionHandler(error)
                 return
             }
 
-            let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
-            settings.mtu = 1500
+            let bbdArgs = self.buildByeDPIArgs(
+                bindIP: bindIP,
+                port: port,
+                strategy: strategy,
+                useIPv6: useIPv6,
+                filterMode: filterMode,
+                enabledDomains: enabledDomains
+            )
 
-            let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
-            ipv4.includedRoutes = [NEIPv4Route.default()]
-            ipv4.excludedRoutes = [
-                NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
-                NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
-                NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"),
-                NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0")
-            ]
-            settings.ipv4Settings = ipv4
-
-            if useIPv6 {
-                let ipv6 = NEIPv6Settings(addresses: ["fd00::1"], networkPrefixLengths: [64])
-                ipv6.includedRoutes = [NEIPv6Route.default()]
-                settings.ipv6Settings = ipv6
+            let errorBox = ErrorBox()
+            let engineThread = Thread {
+                ByeDPI.start(args: bbdArgs) { rawErr in
+                    let mirror = Mirror(reflecting: rawErr)
+                    if mirror.displayStyle == .optional && mirror.children.isEmpty { return }
+                    errorBox.value = String(describing: rawErr)
+                }
             }
+            engineThread.name = "dev.byebyedpi.tunnel.engine"
+            engineThread.stackSize = 512 * 1024
+            engineThread.start()
 
-            let resolvedDNS = useSystemDNS ? ["1.1.1.1", "8.8.8.8"] : [dnsIP]
-            let dnsSettings = NEDNSSettings(servers: resolvedDNS)
-            dnsSettings.matchDomains = [""]
-            settings.dnsSettings = dnsSettings
+            DispatchQueue.global(qos: .userInitiated).async {
+                var ready = false
+                for _ in 0..<25 {
+                    if errorBox.value != nil { break }
+                    if Self.isPortOpen(host: bindIP, port: port) {
+                        ready = true
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.025)
+                }
 
-            self.setTunnelNetworkSettings(settings) { error in
-                if let error {
-                    _ = ByeDPI.stop()
-                    completionHandler(error)
+                if let err = errorBox.value {
+                    _ = ByeDPI.forceStop()
+                    completionHandler(NSError(domain: "ByeByeDPI", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
+                    return
+                }
+                if !ready {
+                    _ = ByeDPI.forceStop()
+                    completionHandler(NSError(domain: "ByeByeDPI", code: 2, userInfo: [NSLocalizedDescriptionKey: "ByeDPI local SOCKS5 port \(bindIP):\(port) failed to open"]))
                     return
                 }
 
-                // При blockQUIC убираем UDP-релей, чтобы Safari/YouTube сразу переходили на TCP-стратегию
-                let udpLine = blockQUIC ? "" : "  udp: 'udp'\n"
+                // Всегда оставляем udp: 'udp', чтобы работал DNS (порт 53); QUIC (UDP:443) режется в proxy.c через BYEBYEDPI_BLOCK_QUIC=1
                 let yaml = """
                 tunnel:
                   mtu: 1500
                 socks5:
                   port: \(port)
                   address: \(bindIP)
-                \(udpLine)misc:
-                  task-stack-size: 20480
+                  udp: 'udp'
+                misc:
+                  task-stack-size: 16384
                   tcp-buffer-size: 4096
-                  max-session-count: 512
+                  max-session-count: 256
                   connect-timeout: 5000
                   read-write-timeout: 60000
                   log-level: error
@@ -141,40 +189,131 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         Socks5Tunnel.quit()
         _ = ByeDPI.stop()
+        Thread.sleep(forTimeInterval: 0.1)
+        _ = ByeDPI.forceStop()
         completionHandler()
     }
 
     private func buildByeDPIArgs(
         bindIP: String,
-        outboundIP: String?,
         port: Int,
         strategy: String,
         useIPv6: Bool,
         filterMode: String,
-        enabledDomains: [String],
-        sanitizeDarwin: Bool
+        enabledDomains: [String]
     ) -> [String] {
-        var args = ["-i", bindIP, "-p", "\(port)"]
-        if let outIP = outboundIP, !useIPv6 {
-            args.append(contentsOf: ["-I", outIP])
-        }
-        if (filterMode == "Черный список" || filterMode == "Белый список") && !enabledDomains.isEmpty {
-            let slds = Set(enabledDomains.compactMap { dom -> String? in
-                let parts = dom.lowercased().split(separator: ".")
-                return parts.count >= 2 ? "\(parts[parts.count - 2]).\(parts[parts.count - 1])" : nil
-            }).sorted().joined(separator: " ")
-            if !slds.isEmpty {
-                args.append("-H:\(slds)")
-                if filterMode == "Черный список" { args.append("-An") }
+        var args = ["ciadpi", "-i", bindIP, "-p", "\(port)", "-c", "256"]
+
+        let tokens = sanitizeDarwinTokens(tokenize(strategy))
+        if !useIPv6 {
+            if !tokens.contains("-X") && !tokens.contains("--no-ipv6") {
+                args.append("-X")
+            }
+            if !tokens.contains(where: { $0 == "-I" || $0.hasPrefix("-I") || $0.hasPrefix("--conn-ip") }) {
+                args.append(contentsOf: ["-I", "0.0.0.0"])
             }
         }
-        var tokens = tokenize(strategy)
-        if sanitizeDarwin {
-            let unsupported: Set<String> = ["-Y", "--drop-sack", "-S", "--md5sig", "-F", "--tfo"]
-            tokens = tokens.filter { !unsupported.contains($0) }
+
+        if (filterMode == "Черный список" || filterMode == "Белый список") && !enabledDomains.isEmpty {
+            let slds = extractSLDs(from: enabledDomains).joined(separator: " ")
+            if !slds.isEmpty {
+                args.append("-H:\(slds)")
+                if filterMode == "Черный список" {
+                    args.append("-An")
+                }
+            }
         }
+
         args.append(contentsOf: tokens)
         return args
+    }
+
+    private func sanitizeDarwinTokens(_ tokens: [String]) -> [String] {
+        let badShort: Set<Character> = ["f", "t", "n", "O", "l", "Q", "T", "S", "Y", "F", "k", "E", "D", "P", "w"]
+        let badShortVal: Set<Character> = ["f", "t", "n", "O", "l", "Q", "T", "P", "w"]
+        let badLong: Set<String> = [
+            "--fake", "--ttl", "--fake-sni", "--fake-offset", "--fake-data",
+            "--fake-tls-mod", "--timeout", "--tls-timeout", "--md5sig",
+            "--drop-sack", "--tfo", "--ip-opt", "--transparent", "--daemon", "--protect-path", "--pidfile"
+        ]
+        let badLongVal: Set<String> = [
+            "--fake", "--ttl", "--fake-sni", "--fake-offset", "--fake-data",
+            "--fake-tls-mod", "--timeout", "--tls-timeout", "--protect-path", "--pidfile"
+        ]
+
+        var result: [String] = []
+        var i = 0
+        while i < tokens.count {
+            let tok = tokens[i]
+            if tok.hasPrefix("--") {
+                let parts = tok.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let base = String(parts[0])
+                if badLong.contains(base) {
+                    if parts.count == 1 && badLongVal.contains(base) && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+            } else if tok.hasPrefix("-") && tok.count >= 2 {
+                let flag = tok[tok.index(after: tok.startIndex)]
+                if badShort.contains(flag) {
+                    if tok.count == 2 && badShortVal.contains(flag) && i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+            }
+            result.append(tok)
+            i += 1
+        }
+
+        var groups: [[String]] = [[]]
+        for tok in result {
+            if tok.hasPrefix("-A") || tok.hasPrefix("--auto") {
+                groups[groups.count - 1].append(tok)
+                groups.append([])
+            } else {
+                groups[groups.count - 1].append(tok)
+            }
+        }
+        let actionPrefixes = ["-s", "-d", "-o", "-q", "-r", "-M", "-e", "-m", "--split", "--disorder", "--oob", "--disoob", "--tlsrec", "--mod-http", "--oob-data", "--tlsminor"]
+        var cleaned: [String] = []
+        for grp in groups where !grp.isEmpty {
+            let hasAction = grp.contains { tok in actionPrefixes.contains { tok.hasPrefix($0) } }
+            let hasGlobal = grp.contains { tok in tok.hasPrefix("-b") || tok.hasPrefix("-c") || tok.hasPrefix("-g") || tok == "-N" || tok == "-X" || tok.hasPrefix("-I") }
+            if !grp.allSatisfy({ $0.hasPrefix("-A") || $0.hasPrefix("--auto") }) && (hasAction || hasGlobal) {
+                cleaned.append(contentsOf: grp)
+            }
+        }
+        while let first = cleaned.first, first.hasPrefix("-A") || first.hasPrefix("--auto") {
+            cleaned.removeFirst()
+        }
+        return cleaned
+    }
+
+    private func extractSLDs(from domains: [String]) -> [String] {
+        let twoPartTLDs: Set<String> = ["co.uk", "org.uk", "me.uk", "com.tr", "org.tr", "net.tr", "com.au", "net.au", "org.ru", "net.ru", "com.ru", "co.jp", "ne.jp", "com.br"]
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in domains {
+            let host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let parts = host.split(separator: ".")
+            let sld: String
+            if parts.count >= 3 {
+                let tail2 = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+                sld = twoPartTLDs.contains(tail2) ? "\(parts[parts.count - 3]).\(tail2)" : tail2
+            } else {
+                sld = host
+            }
+            if !sld.isEmpty && seen.insert(sld).inserted {
+                out.append(sld)
+            }
+        }
+        return out
     }
 
     private func tokenize(_ input: String) -> [String] {
@@ -198,6 +337,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         if !current.isEmpty { tokens.append(current) }
         return tokens
+    }
+
+    private static func isPortOpen(host: String, port: Int) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var tv = timeval(tv_sec: 0, tv_usec: 60_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return false }
+        return withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
     }
 
     private static func detectInterfaceIPv4() -> String? {
