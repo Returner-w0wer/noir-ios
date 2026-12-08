@@ -710,6 +710,11 @@ enum CommandLineParser {
     ) -> [String] {
         var args: [String] = ["ciadpi", "-i", listenIP, "-p", String(port)]
 
+        // Verbose engine logging; stderr is captured into the in-app engine log
+        if !strategy.contains("-x") && !strategy.contains("--debug") {
+            args.append("-x1")
+        }
+
         let resolved = resolvePlaceholders(strategy, fakeSNI: fakeSNI)
         let stratTokens = sanitizeTokens(tokenize(resolved), level: level)
 
@@ -906,18 +911,57 @@ actor ByeDPIEngine {
     private var running: Bool = false
     private var logs: [String] = []
 
-    func getLogs() -> [String] { logs }
+    func getLogs() -> [String] {
+        harvestEngineOutput()
+        return logs
+    }
     func clearLogs() { logs.removeAll() }
 
     private func log(_ line: String) {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss.SSS"
         logs.append("[\(fmt.string(from: Date()))] \(line)")
-        if logs.count > 250 {
-            logs.removeFirst(logs.count - 250)
+        if logs.count > 800 {
+            logs.removeFirst(logs.count - 800)
         }
     }
 
+    // MARK: - Engine stderr capture
+
+    private var engineCapturePath: String?
+    private static var engineCaptureInstalled = false
+
+    /// Redirects process-wide stdout/stderr into a file so ciadpi's own
+    /// diagnostics (LOG / perror output) show up in the in-app engine log.
+    private func installEngineCapture() {
+        if engineCapturePath == nil {
+            let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            engineCapturePath = dir.appendingPathComponent("ciadpi-engine.log").path
+        }
+        guard !Self.engineCaptureInstalled, let path = engineCapturePath else { return }
+        Self.engineCaptureInstalled = true
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+        guard fd >= 0 else { return }
+        _ = Darwin.dup2(fd, STDOUT_FILENO)
+        _ = Darwin.dup2(fd, STDERR_FILENO)
+        if fd > STDERR_FILENO { Darwin.close(fd) }
+    }
+
+    /// Moves freshly written engine output into the in-app log.
+    private func harvestEngineOutput() {
+        guard let path = engineCapturePath,
+              let data = FileManager.default.contents(atPath: path), !data.isEmpty else { return }
+        path.withCString { _ = Darwin.truncate($0, 0) }
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text
+            .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        for line in lines.suffix(200) {
+            log("ciadpi: \(line)")
+        }
+    }
     func start(
         listenIP: String,
         port: Int,
@@ -937,6 +981,9 @@ actor ByeDPIEngine {
         } else {
             unsetenv("BYEBYEDPI_DNS_IP")
         }
+
+        installEngineCapture()
+        harvestEngineOutput()
 
         let checkHost = (listenIP == "0.0.0.0" || listenIP == "::") ? "127.0.0.1" : listenIP
 
@@ -1043,6 +1090,7 @@ actor ByeDPIEngine {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         running = false
+        harvestEngineOutput()
         log("Stopped")
     }
 
@@ -1452,7 +1500,7 @@ final class AppStore: ObservableObject {
         var lines: [String] = [
             "Устройство: \(device.model)",
             "Версия iOS: \(device.systemVersion)",
-            "Версия приложения: 1.8.2",
+            "Версия приложения: 1.8.3",
             "Tunnel-расширение: \(hasTunnelExtension ? "встроено" : "нет (Proxy-сборка)")",
             "",
             "Настройки приложения",
@@ -1479,7 +1527,7 @@ final class AppStore: ObservableObject {
         if !engineLogs.isEmpty {
             lines.append("")
             lines.append("Логи движка (последние записи):")
-            lines.append(contentsOf: engineLogs.suffix(15))
+            lines.append(contentsOf: engineLogs.suffix(40))
         }
         return lines.joined(separator: "\n")
     }
