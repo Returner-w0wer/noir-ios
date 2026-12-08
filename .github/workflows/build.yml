@@ -580,10 +580,13 @@ jobs:
                   if (!params.resolve) {
                       return -1;
                   }
-                  int bbd_utun = 0;
-                  unsigned int bbd_if = bbd_uplink_ifindex(0, &bbd_utun);
-                  if (bbd_utun && bbd_if > 0) {
-                      return bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6);
+                  const char *bbd_direct = getenv("BYEBYEDPI_DIRECT_DNS");
+                  if (bbd_direct && bbd_direct[0] == '1') {
+                      int bbd_utun = 0;
+                      unsigned int bbd_if = bbd_uplink_ifindex(0, &bbd_utun);
+                      if (bbd_utun && bbd_if > 0) {
+                          return bbd_direct_dns_resolve(host, addr, bbd_if, params.ipv6);
+                      }
                   }
               }
           #endif"""
@@ -602,10 +605,11 @@ jobs:
           bound_if_snippet = f"""
           #ifdef __APPLE__
               {{
+                  const char *bbd_bind_uplink = getenv("BYEBYEDPI_BIND_UPLINK");
                   int bbd_utun = 0;
                   int bbd_fam = ({fam_expr});
                   int bbd_prefer_v6 = (bbd_fam == AF_INET6 && !IN6_IS_ADDR_V4MAPPED(&dst->in6.sin6_addr)) ? 1 : 0;
-                  unsigned int bbd_if = bbd_uplink_ifindex(bbd_prefer_v6, &bbd_utun);
+                  unsigned int bbd_if = (bbd_bind_uplink && bbd_bind_uplink[0] == '1') ? bbd_uplink_ifindex(bbd_prefer_v6, &bbd_utun) : 0;
                   if (bbd_utun && bbd_if > 0) {{
                       if (bbd_fam == AF_INET) {{
                           setsockopt({fd_var}, IPPROTO_IP, IP_BOUND_IF, &bbd_if, sizeof(bbd_if));
