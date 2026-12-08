@@ -929,7 +929,7 @@ actor ByeDPIEngine {
     // MARK: - Engine stderr capture
 
     private var engineCapturePath: String?
-    private static var engineCaptureInstalled = false
+    nonisolated(unsafe) private static var engineCaptureInstalled = false
 
     /// Redirects process-wide stdout/stderr into a file so ciadpi's own
     /// diagnostics (LOG / perror output) show up in the in-app engine log.
@@ -962,6 +962,7 @@ actor ByeDPIEngine {
             log("ciadpi: \(line)")
         }
     }
+
     func start(
         listenIP: String,
         port: Int,
