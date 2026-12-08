@@ -7,6 +7,24 @@ import Darwin
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let appGroupID = "group.dev.byebyedpi.vpn"
 
+    private final class ErrorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: String?
+
+        var value: String? {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+            set {
+                lock.lock()
+                storage = newValue
+                lock.unlock()
+            }
+        }
+    }
+
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let shared = UserDefaults(suiteName: Self.appGroupID)
         let configIP = (options?["listenIP"] as? String) ?? shared?.string(forKey: "bbdpi.listenIP") ?? "127.0.0.1"
@@ -16,7 +34,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }()
         let strategy = (options?["strategy"] as? String)
             ?? shared?.string(forKey: "bbdpi.strategy")
-            ?? #"-b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -o1 -s1+s -d2+s -s3+s -r-9+se -An"#
+            ?? #"-b40960 -Ku -V443 -a5 -t6 -n "www.google.com" -An -Kt,h -H:"youtube.com youtu.be youtubei.googleapis.com" -o1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -An -Kt,h -o1 -r-9+se -An"#
 
         let useIPv6 = shared?.bool(forKey: "bbdpi.ipv6") ?? false
         let blockQUIC = shared?.object(forKey: "bbdpi.blockQUIC") as? Bool ?? true
@@ -26,7 +44,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let filterMode = shared?.string(forKey: "bbdpi.filterMode") ?? "Нет"
         let enabledDomains = shared?.stringArray(forKey: "bbdpi.enabledDomains") ?? []
 
-        // iOS NetworkExtension drops 127.0.0.1 packets; use physical interface IP if loopback is specified
+        // NetworkExtension на iOS сбрасывает пакеты на 127.0.0.1, поэтому подставляем локальный IP интерфейса
         let physicalIP = Self.detectInterfaceIPv4()
         let bindIP: String
         if ["127.0.0.1", "::1", "0.0.0.0", "::"].contains(configIP) {
@@ -46,18 +64,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             sanitizeDarwin: compatFallback
         )
 
-        var bbdError: String? = nil
+        let errorBox = ErrorBox()
         DispatchQueue.global(qos: .userInitiated).async {
             ByeDPI.start(args: bbdArgs) { rawErr in
                 let mirror = Mirror(reflecting: rawErr)
                 if mirror.displayStyle == .optional && mirror.children.isEmpty { return }
-                bbdError = String(describing: rawErr)
+                errorBox.value = String(describing: rawErr)
             }
         }
 
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
-            if let err = bbdError {
+            if let err = errorBox.value {
                 _ = ByeDPI.forceStop()
                 completionHandler(NSError(domain: "ByeByeDPI", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
                 return
@@ -94,7 +112,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
 
-                // When blockQUIC is ON, omit 'udp' line so hev-socks5-tunnel drops UDP 443 and forces TCP fallback
+                // При blockQUIC убираем UDP-релей, чтобы Safari/YouTube сразу переходили на TCP-стратегию
                 let udpLine = blockQUIC ? "" : "  udp: 'udp'\n"
                 let yaml = """
                 tunnel:
