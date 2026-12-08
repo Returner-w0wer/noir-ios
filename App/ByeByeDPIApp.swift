@@ -1501,7 +1501,7 @@ final class AppStore: ObservableObject {
         var lines: [String] = [
             "Устройство: \(device.model)",
             "Версия iOS: \(device.systemVersion)",
-            "Версия приложения: 1.8.3",
+            "Версия приложения: 1.8.4",
             "Tunnel-расширение: \(hasTunnelExtension ? "встроено" : "нет (Proxy-сборка)")",
             "",
             "Настройки приложения",
