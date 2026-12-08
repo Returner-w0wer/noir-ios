@@ -24,21 +24,63 @@ struct ByeByeDPIApp: App {
     }
 }
 
-// MARK: - Theme Palette (Material Charcoal + Mint Cyan #88D1D7)
+// MARK: - Adaptive Material You Palette (Dark & Light)
 
-private enum BBDTheme {
-    static let bg            = Color(hex: 0x111415)
-    static let bgElevated    = Color(hex: 0x181D1E)
-    static let surface       = Color(hex: 0x1C2122)
-    static let surfaceHi     = Color(hex: 0x242A2C)
-    static let track         = Color(hex: 0x2A3133)
-    static let dialog        = Color(hex: 0x1E2425)
-    static let accent        = Color(hex: 0x88D1D7)
-    static let textPrimary   = Color(hex: 0xE5E9EA)
-    static let textSecondary = Color(hex: 0x91999B)
-    static let textMuted     = Color(hex: 0x5E6668)
-    static let divider       = Color.white.opacity(0.08)
-    static let danger        = Color(hex: 0xE57373)
+private struct BBDPalette {
+    let bg: Color
+    let bgElevated: Color
+    let surface: Color
+    let surfaceHi: Color
+    let track: Color
+    let dialog: Color
+    let menuBg: Color
+    let accent: Color
+    let connectedGreen: Color
+    let powerIconIdle: Color
+    let textPrimary: Color
+    let textSecondary: Color
+    let textMuted: Color
+    let divider: Color
+    let danger: Color
+
+    static func forScheme(_ scheme: ColorScheme) -> BBDPalette {
+        if scheme == .light {
+            return BBDPalette(
+                bg: Color(hex: 0xF5F8F8),
+                bgElevated: Color(hex: 0xEAEFF0),
+                surface: Color(hex: 0xE1E8EA),
+                surfaceHi: Color(hex: 0xD3DFE2),
+                track: Color(hex: 0xCFD8DA),
+                dialog: Color(hex: 0xEFF4F5),
+                menuBg: Color(hex: 0xEFF4F5),
+                accent: Color(hex: 0x73C7CE),
+                connectedGreen: Color(hex: 0x4CAF50),
+                powerIconIdle: Color(hex: 0x111415),
+                textPrimary: Color(hex: 0x181C1D),
+                textSecondary: Color(hex: 0x525B5D),
+                textMuted: Color(hex: 0x919A9C),
+                divider: Color.black.opacity(0.08),
+                danger: Color(hex: 0xD32F2F)
+            )
+        }
+        return BBDPalette(
+            bg: Color(hex: 0x111415),
+            bgElevated: Color(hex: 0x181D1E),
+            surface: Color(hex: 0x1C2122),
+            surfaceHi: Color(hex: 0x242A2C),
+            track: Color(hex: 0x2A3133),
+            dialog: Color(hex: 0x1E2425),
+            menuBg: Color(hex: 0x1E2425),
+            accent: Color(hex: 0x88D1D7),
+            connectedGreen: Color(hex: 0x4CAF50),
+            powerIconIdle: Color(hex: 0x111415),
+            textPrimary: Color(hex: 0xE5E9EA),
+            textSecondary: Color(hex: 0x91999B),
+            textMuted: Color(hex: 0x5E6668),
+            divider: Color.white.opacity(0.08),
+            danger: Color(hex: 0xE57373)
+        )
+    }
 }
 
 // MARK: - Models & Enums
@@ -85,12 +127,33 @@ enum DNSProvider: String, CaseIterable, Codable, Identifiable {
         case .custom:     return "Свой DNS"
         }
     }
+
+    var ipValue: String {
+        switch self {
+        case .system:     return "Системный"
+        case .google:     return "8.8.8.8"
+        case .cloudflare: return "1.1.1.1"
+        case .quad9:      return "9.9.9.9"
+        case .yandex:     return "77.88.8.8"
+        case .custom:     return "1.1.1.1"
+        }
+    }
 }
 
 enum FilterMode: String, CaseIterable, Codable, Identifiable {
     case none      = "Нет"
     case blacklist = "Черный список"
     case whitelist = "Белый список"
+    var id: String { rawValue }
+}
+
+enum DesyncMethod: String, CaseIterable, Codable, Identifiable {
+    case none     = "Нет"
+    case split    = "Split"
+    case disorder = "Disorder"
+    case fake     = "Fake"
+    case oob      = "OOB"
+    case disoob   = "DisOOB"
     var id: String { rawValue }
 }
 
@@ -133,6 +196,97 @@ struct StrategyTestItem: Identifiable, Hashable {
     }
 }
 
+struct StandardUIConfig: Codable, Equatable {
+    var maxConnections: String = "512"
+    var bufferSize: String = "16384"
+    var noDomain: Bool = false
+    var defaultTTL: String = "0"
+    var customTTL: Bool = false
+    var desyncHttp: Bool = true
+    var desyncHttps: Bool = true
+    var desyncUdp: Bool = true
+    var desyncMethod: DesyncMethod = .oob
+    var splitPosition: String = "1"
+    var splitAtHost: Bool = false
+    var dropSack: Bool = false
+    var fakeTTL: String = "8"
+    var fakeOffset: String = "0"
+    var fakeSNI: String = "www.iana.org"
+    var oobData: String = "a"
+    var hostMixedCase: Bool = false
+    var domainMixedCase: Bool = false
+    var hostRemoveSpaces: Bool = false
+    var tlsRecordSplit: Bool = true
+    var tlsRecordSplitPosition: String = "-5+se"
+    var tlsRecordSplitAtSNI: Bool = false
+    var udpFakeCount: String = "1"
+
+    func toCommandLineArgs(hostsMode: FilterMode, enabledDomains: [String]) -> String {
+        var parts: [String] = []
+        if let mc = Int(maxConnections), mc != 512 && mc > 0 { parts.append("-c\(mc)") }
+        if let bs = Int(bufferSize), bs != 16384 && bs > 0 { parts.append("-b\(bs)") }
+        if noDomain { parts.append("-N") }
+        if customTTL, let dt = Int(defaultTTL), dt > 0 { parts.append("-g\(dt)") }
+
+        var protos: [String] = []
+        if desyncHttp { protos.append("h") }
+        if desyncHttps { protos.append("t") }
+        if desyncUdp { protos.append("u") }
+        if !protos.isEmpty {
+            parts.append("-K\(protos.joined(separator: ","))")
+        }
+
+        if hostsMode != .none && !enabledDomains.isEmpty {
+            let slds = CommandLineParser.extractSLDs(from: enabledDomains).joined(separator: " ")
+            if !slds.isEmpty {
+                parts.append("-H:\"\(slds)\"")
+            }
+        }
+
+        let pos = splitPosition.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostSuffix = splitAtHost ? "+h" : ""
+        switch desyncMethod {
+        case .none:
+            break
+        case .split:
+            parts.append("-s\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
+        case .disorder:
+            parts.append("-d\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
+        case .fake:
+            parts.append("-f\(pos.isEmpty ? "-1" : pos)\(hostSuffix)")
+        case .oob:
+            parts.append("-o\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
+        case .disoob:
+            parts.append("-q\(pos.isEmpty ? "1" : pos)\(hostSuffix)")
+        }
+
+        if let ft = Int(fakeTTL), ft > 0, desyncMethod == .fake { parts.append("-t\(ft)") }
+        if let fo = Int(fakeOffset), fo != 0, desyncMethod == .fake { parts.append("-O\(fo)") }
+        if !fakeSNI.isEmpty, desyncMethod == .fake { parts.append("-n \"\(fakeSNI)\"") }
+        if !oobData.isEmpty && oobData != "a" && (desyncMethod == .oob || desyncMethod == .disoob) {
+            parts.append("-e\(oobData)")
+        }
+        if dropSack { parts.append("-Y") }
+
+        var mods: [String] = []
+        if hostMixedCase { mods.append("h") }
+        if domainMixedCase { mods.append("d") }
+        if hostRemoveSpaces { mods.append("r") }
+        if !mods.isEmpty { parts.append("-M\(mods.joined(separator: ","))") }
+
+        if tlsRecordSplit {
+            let tpos = tlsRecordSplitPosition.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sniFlag = tlsRecordSplitAtSNI ? "+s" : ""
+            parts.append("-r\(tpos.isEmpty ? "1" : tpos)\(sniFlag)")
+        }
+        if desyncUdp, let uf = Int(udpFakeCount), uf > 0 {
+            parts.append("-a\(uf)")
+        }
+        parts.append("-An")
+        return parts.joined(separator: " ")
+    }
+}
+
 struct ExportableSettings: Codable {
     var language: AppLanguage
     var theme: AppColorTheme
@@ -144,6 +298,7 @@ struct ExportableSettings: Codable {
     var autoConnectOnLaunch: Bool
     var useCommandLine: Bool
     var commandLineArgs: String
+    var standardUI: StandardUIConfig
     var listenIP: String
     var port: Int
     var strategySource: StrategySource
@@ -154,9 +309,11 @@ struct ExportableSettings: Codable {
     var testMaxParallel: Int
     var testTimeoutSec: Int
     var testFakeSNI: String
+    var useCustomTestStrategies: Bool
+    var customTestStrategiesText: String
 }
 
-// MARK: - Strategy & Domain Presets
+// MARK: - Presets (User 13 + Official 60 + Full Domain Lists)
 
 private enum DefaultPresets {
     static let unofficialStrategies: [String] = [
@@ -243,10 +400,7 @@ private enum DefaultPresets {
             id: "cloudflare",
             name: "Cloudflare",
             domains: [
-                "cloudflare.net",
-                "cloudflare.com",
-                "cloudflarecn.net",
-                "cloudflare-ech.com"
+                "cloudflare.net", "cloudflare.com", "cloudflarecn.net", "cloudflare-ech.com"
             ],
             isEnabled: false
         ),
@@ -435,7 +589,6 @@ enum CommandLineParser {
             i += 1
         }
 
-        // Collapse leading or empty -A... / -M... groups left after stripping fake/UDP blocks
         while let first = result.first, first.hasPrefix("-A") || first.hasPrefix("-M") {
             result.removeFirst()
         }
@@ -572,7 +725,7 @@ private extension Data {
     }
 }
 
-// MARK: - Isolated Serial ByeDPI Engine Actor
+// MARK: - Isolated Serial ByeDPI Engine Actor (Android NativeEngine parity)
 
 private final class ErrorBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -598,6 +751,19 @@ actor ByeDPIEngine {
     private var activeIP: String = "127.0.0.1"
     private var activePort: Int = 1080
     private var running: Bool = false
+    private var logs: [String] = []
+
+    func getLogs() -> [String] { logs }
+    func clearLogs() { logs.removeAll() }
+
+    private func log(_ line: String) {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss.SSS"
+        logs.append("[\(fmt.string(from: Date()))] \(line)")
+        if logs.count > 250 {
+            logs.removeFirst(logs.count - 250)
+        }
+    }
 
     func start(
         listenIP: String,
@@ -607,12 +773,14 @@ actor ByeDPIEngine {
         filterMode: FilterMode,
         enabledDomains: [String]
     ) async -> (error: String?, adaptedStrategy: String?) {
-        // Ensure clean slate before starting
+        signal(SIGPIPE, SIG_IGN)
+
         if running || Self.isPortOpen(host: listenIP, port: port) {
+            log("Port \(listenIP):\(port) busy or active; stopping previous session")
             await stop()
         }
 
-        // Level 1: Exact or Darwin-basic (-S/-Y/-F removed)
+        // Level 1: Darwin basic
         let basicArgs = CommandLineParser.buildArgs(
             listenIP: listenIP,
             port: port,
@@ -623,15 +791,19 @@ actor ByeDPIEngine {
             level: .darwinBasic
         )
 
+        log("Starting ByeDPI on \(listenIP):\(port) args=\(basicArgs.joined(separator: " "))")
         var firstErr = await tryStartAndVerify(args: basicArgs, host: listenIP, port: port)
         if firstErr == nil {
             running = true
             activeIP = listenIP
             activePort = port
+            log("Started cleanly on \(listenIP):\(port)")
             return (nil, nil)
         }
 
-        // If engine reported busy / socket state (-1), recover cleanly and retry
+        log("Attempt 1 failed: \(firstErr ?? "unknown")")
+
+        // Recovery for errCode -1 (engine / socket busy)
         if let e = firstErr, e.contains("-1") {
             _ = ByeDPI.stop()
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -642,11 +814,13 @@ actor ByeDPIEngine {
                 running = true
                 activeIP = listenIP
                 activePort = port
+                log("Recovered and started on \(listenIP):\(port)")
                 return (nil, nil)
             }
+            log("Attempt 1 recovery failed: \(firstErr ?? "unknown")")
         }
 
-        // Level 2: Strip Darwin-incompatible fake/UDP flags (-f/-t/-n/-a/-V/-Ku/-Q/-T) if errCode -2 or -1
+        // Level 2: Strip Darwin-incompatible fake/UDP flags (-f/-t/-n/-a/-V/-Ku/-Q/-T)
         if let e = firstErr, (e.contains("-2") || e.contains("-1")) {
             _ = ByeDPI.stop()
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -659,8 +833,8 @@ actor ByeDPIEngine {
                 enabledDomains: enabledDomains,
                 level: .darwinSafeTCP
             )
-            // Guard against empty strategy tokens after sanitization
             if safeArgs.count > 4 {
+                log("Retrying with safe TCP args: \(safeArgs.joined(separator: " "))")
                 var secondErr = await tryStartAndVerify(args: safeArgs, host: listenIP, port: port)
                 if let e2 = secondErr, e2.contains("-1") {
                     _ = ByeDPI.forceStop()
@@ -675,8 +849,10 @@ actor ByeDPIEngine {
                         CommandLineParser.tokenize(CommandLineParser.resolvePlaceholders(strategy, fakeSNI: fakeSNI)),
                         level: .darwinSafeTCP
                     )
+                    log("Started safe TCP strategy on \(listenIP):\(port)")
                     return (nil, adaptedTokens.joined(separator: " "))
                 }
+                log("Safe TCP failed: \(secondErr ?? "unknown")")
                 return (secondErr, nil)
             }
         }
@@ -685,6 +861,7 @@ actor ByeDPIEngine {
     }
 
     func stop() async {
+        log("Stopping ByeDPI on \(activeIP):\(activePort)")
         _ = ByeDPI.stop()
         let deadline = Date().addingTimeInterval(0.6)
         while Date() < deadline {
@@ -698,6 +875,7 @@ actor ByeDPIEngine {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         running = false
+        log("Stopped")
     }
 
     private func tryStartAndVerify(args: [String], host: String, port: Int) async -> String? {
@@ -710,14 +888,12 @@ actor ByeDPIEngine {
             }
         }
 
-        // Poll until either error callback fires OR TCP port accepts connections
         let checkHost = (host == "0.0.0.0" || host == "::") ? "127.0.0.1" : host
         for _ in 0..<14 {
             if let err = box.value {
                 return err
             }
             if Self.isPortOpen(host: checkHost, port: port) {
-                // Give a brief settle window to make sure C core didn't abort right after bind
                 try? await Task.sleep(nanoseconds: 60_000_000)
                 return box.value
             }
@@ -767,14 +943,7 @@ final class AppStore: ObservableObject {
 
     @Published var useCommandLine: Bool = true { didSet { persist() } }
     @Published var commandLineArgs: String = DefaultPresets.unofficialStrategies[0] { didSet { persist() } }
-
-    // Standard GUI Editor fields
-    @Published var stdSplitPos: String = "1+s" { didSet { syncStdToCLIIfNeeded() } }
-    @Published var stdDisorderPos: String = "2+s" { didSet { syncStdToCLIIfNeeded() } }
-    @Published var stdOobPos: String = "1" { didSet { syncStdToCLIIfNeeded() } }
-    @Published var stdTlsRecPos: String = "-9+se" { didSet { syncStdToCLIIfNeeded() } }
-    @Published var stdFakeTTL: String = "6" { didSet { syncStdToCLIIfNeeded() } }
-    @Published var stdFakeSNI: String = "www.google.com" { didSet { syncStdToCLIIfNeeded() } }
+    @Published var standardUI: StandardUIConfig = StandardUIConfig() { didSet { syncStdToCLIIfNeeded(); persist() } }
 
     @Published var listenIP: String = "127.0.0.1" { didSet { persist() } }
     @Published var port: Int = 1080 { didSet { persist() } }
@@ -787,20 +956,21 @@ final class AppStore: ObservableObject {
     // Tester settings
     @Published var testDelaySec: Int = 1 { didSet { persist() } }
     @Published var testRequestsPerDomain: Int = 1 { didSet { persist() } }
-    @Published var testMaxParallel: Int = 16 { didSet { persist() } }
+    @Published var testMaxParallel: Int = 20 { didSet { persist() } }
     @Published var testTimeoutSec: Int = 5 { didSet { persist() } }
     @Published var testFakeSNI: String = "google.com" { didSet { persist() } }
+    @Published var useCustomTestStrategies: Bool = false { didSet { persist() } }
+    @Published var customTestStrategiesText: String = DefaultPresets.officialRomanvhtStrategies.joined(separator: "\n") { didSet { persist() } }
 
     // Runtime state
     @Published var isConnected: Bool = false
     @Published var isTransitioning: Bool = false
 
-    // Live Tester runtime
+    // Live Tester state
     @Published var isTesting: Bool = false
+    @Published var testCompletedOnce: Bool = false
     @Published var testCurrentIndex: Int = 0
     @Published var testTotalCount: Int = 0
-    @Published var activeTestStrategyText: String = ""
-    @Published var liveDomainResults: [DomainProbeResult] = []
     @Published var testResults: [StrategyTestItem] = []
 
     @Published var bannerNotice: String? = nil
@@ -809,24 +979,43 @@ final class AppStore: ObservableObject {
     private var testerTask: Task<Void, Never>? = nil
     private var didBootstrap = false
 
+    var isEnglish: Bool {
+        if language == .en { return true }
+        if language == .ru || language == .kk { return false }
+        return Locale.preferredLanguages.first?.hasPrefix("en") ?? false
+    }
+
+    func t(_ ru: String, _ en: String) -> String {
+        isEnglish ? en : ru
+    }
+
     var preferredScheme: ColorScheme? {
         switch theme {
-        case .system: return .dark
+        case .system: return nil
         case .dark:   return .dark
         case .light:  return .light
         }
     }
 
     var statusHeadline: String {
-        if isTransitioning { return "Подключение..." }
-        return isConnected ? "Подключено (Proxy)" : "Отключено (Proxy)"
+        if isTransitioning { return t("Подключение...", "Connecting...") }
+        return isConnected ? t("Подключено (Proxy)", "Connected (Proxy)") : t("Отключено (Proxy)", "Disconnected (Proxy)")
     }
 
     var enabledDomains: [String] {
         domainLists.filter(\.isEnabled).flatMap(\.domains)
     }
 
+    var enabledDomainListNames: String {
+        let names = domainLists.filter(\.isEnabled).map(\.name)
+        return names.isEmpty ? t("Не выбрано", "None") : names.joined(separator: ", ")
+    }
+
     var activeSourceStrategies: [String] {
+        if useCustomTestStrategies {
+            let parsed = Self.parseStrategiesText(customTestStrategiesText)
+            if !parsed.isEmpty { return parsed }
+        }
         switch strategySource {
         case .official:
             return DefaultPresets.officialRomanvhtStrategies
@@ -859,7 +1048,7 @@ final class AppStore: ObservableObject {
 
     func syncStdToCLIIfNeeded() {
         if !useCommandLine {
-            commandLineArgs = "-o\(stdOobPos) -s\(stdSplitPos) -d\(stdDisorderPos) -r\(stdTlsRecPos) -t\(stdFakeTTL) -n \"\(stdFakeSNI)\" -An"
+            commandLineArgs = standardUI.toCommandLineArgs(hostsMode: filterMode, enabledDomains: enabledDomains)
         }
     }
 
@@ -887,7 +1076,7 @@ final class AppStore: ObservableObject {
         if let err = outcome.error {
             isConnected = false
             isTransitioning = false
-            showBanner("Ошибка запуска ByeDPI: \(err)")
+            showBanner("\(t("Ошибка запуска ByeDPI", "ByeDPI start error")): \(err)")
             return
         }
 
@@ -908,7 +1097,55 @@ final class AppStore: ObservableObject {
         isTransitioning = false
     }
 
-    // MARK: - Isolated Serial Strategy Tester
+    func stopAllFromMenu() async {
+        if isTesting { stopTesting() }
+        if isConnected { await disconnect() }
+        showBanner(t("Сервис остановлен", "Service stopped"))
+    }
+
+    func buildDiagnosticsReport() async -> String {
+        let engineLogs = await ByeDPIEngine.shared.getLogs()
+        let device = UIDevice.current
+        var lines: [String] = [
+            "Устройство: \(device.model)",
+            "Версия iOS: \(device.systemVersion)",
+            "Версия приложения: 1.8.2",
+            "",
+            "Настройки приложения",
+            "Командная строка: \(useCommandLine ? "вкл" : "выкл")",
+            "Стратегия: \(commandLineArgs)",
+            "Режим: \(mode.rawValue)",
+            "DNS: \(dnsProvider == .custom ? customDNS : dnsProvider.ipValue)",
+            "IPv6: \(ipv6Enabled ? "вкл" : "выкл")",
+            "Фильтр доменов: \(filterMode.rawValue)",
+            "Прослушиваемый IP: \(listenIP)",
+            "Порт: \(port)",
+            "Состояние: \(statusHeadline)",
+            "",
+            "Настройки подбора",
+            "Ожидание между проверками: \(testDelaySec)с",
+            "Количество запросов к домену: \(testRequestsPerDomain)",
+            "Максимум параллельных запросов: \(testMaxParallel)",
+            "Таймаут ответа домена: \(testTimeoutSec)с",
+            "SNI фейк пакетов: \(testFakeSNI)",
+            "Источник стратегий: \(strategySource.rawValue)",
+            "Списки доменов: \(enabledDomainListNames)"
+        ]
+        if !engineLogs.isEmpty {
+            lines.append("")
+            lines.append("Логи движка (последние записи):")
+            lines.append(contentsOf: engineLogs.suffix(15))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func buildLogExportText() async -> String {
+        let report = await buildDiagnosticsReport()
+        let allLogs = await ByeDPIEngine.shared.getLogs()
+        return report + "\n\n=== FULL ENGINE LOG ===\n" + allLogs.joined(separator: "\n")
+    }
+
+    // MARK: - Isolated Serial Strategy Tester (Android TestService parity)
 
     func toggleTesting() {
         if isTesting {
@@ -945,28 +1182,44 @@ final class AppStore: ObservableObject {
             ? ["youtube.com", "youtu.be", "googlevideo.com"]
             : enabledDomains
 
-        testResults = []
-        liveDomainResults = []
-        activeTestStrategyText = ""
+        let reqPerDomain = max(1, testRequestsPerDomain)
+        let totalPerStrat = domainsToTest.count * reqPerDomain
+
+        // Populate all cards immediately like Android TestActivity
+        testResults = candidates.enumerated().map { idx, raw in
+            let resolved = CommandLineParser.resolvePlaceholders(raw, fakeSNI: testFakeSNI)
+            return StrategyTestItem(
+                index: idx + 1,
+                strategy: resolved,
+                effectiveStrategy: nil,
+                successCount: 0,
+                totalCount: totalPerStrat,
+                avgLatencyMs: 0,
+                domainResults: domainsToTest.map { DomainProbeResult(domain: $0, successCount: 0, totalCount: reqPerDomain) },
+                errorNote: nil
+            )
+        }
+
+        testCompletedOnce = false
         testCurrentIndex = 0
         testTotalCount = candidates.count
         isTesting = true
 
         let baseTestPort = (port >= 11000 && port < 11200) ? 12080 : 11080
-        let reqPerDomain = max(1, testRequestsPerDomain)
         let timeoutSec = TimeInterval(max(2, testTimeoutSec))
         let delayNs = UInt64(max(0, testDelaySec)) * 300_000_000
         let maxParallel = max(1, min(24, testMaxParallel))
         let fakeSNI = testFakeSNI
 
         testerTask = Task {
-            for (idx, rawStrat) in candidates.enumerated() {
+            for idx in candidates.indices {
                 if Task.isCancelled { break }
+
+                let rawStrat = candidates[idx]
                 let resolvedStrat = CommandLineParser.resolvePlaceholders(rawStrat, fakeSNI: fakeSNI)
+                let cardID = testResults.first(where: { $0.index == idx + 1 })?.id
 
                 testCurrentIndex = idx + 1
-                activeTestStrategyText = resolvedStrat
-                liveDomainResults = domainsToTest.map { DomainProbeResult(domain: $0, successCount: 0, totalCount: reqPerDomain) }
 
                 let currentPort = baseTestPort + (idx % 50)
                 let startOutcome = await ByeDPIEngine.shared.start(
@@ -979,23 +1232,18 @@ final class AppStore: ObservableObject {
                 )
 
                 if let err = startOutcome.error {
-                    testResults.append(
-                        StrategyTestItem(
-                            index: idx + 1,
-                            strategy: resolvedStrat,
-                            effectiveStrategy: nil,
-                            successCount: 0,
-                            totalCount: domainsToTest.count * reqPerDomain,
-                            avgLatencyMs: 0,
-                            domainResults: liveDomainResults,
-                            errorNote: err
-                        )
-                    )
+                    if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
+                        testResults[pos].errorNote = err
+                    }
                     continue
                 }
 
-                // Isolated per-strategy URLSession & bounded TaskGroup
-                let outcome = await probeDomainsIsolated(
+                if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
+                    testResults[pos].effectiveStrategy = startOutcome.adaptedStrategy
+                }
+
+                let avgMs = await probeDomainsIsolated(
+                    cardID: cardID,
                     domains: domainsToTest,
                     requestsPerDomain: reqPerDomain,
                     proxyPort: currentPort,
@@ -1003,28 +1251,24 @@ final class AppStore: ObservableObject {
                     maxConcurrent: maxParallel
                 )
 
-                // Always stop engine cleanly & let sockets drain before moving to next strategy
                 await ByeDPIEngine.shared.stop()
 
                 if Task.isCancelled { break }
 
-                let totalRequests = domainsToTest.count * reqPerDomain
-                let card = StrategyTestItem(
-                    index: idx + 1,
-                    strategy: resolvedStrat,
-                    effectiveStrategy: startOutcome.adaptedStrategy,
-                    successCount: outcome.success,
-                    totalCount: totalRequests,
-                    avgLatencyMs: outcome.avgMs,
-                    domainResults: liveDomainResults,
-                    errorNote: nil
-                )
-                testResults.append(card)
-                testResults.sort { lhs, rhs in
-                    if lhs.successCount != rhs.successCount {
-                        return lhs.successCount > rhs.successCount
+                if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
+                    testResults[pos].avgLatencyMs = avgMs
+                }
+
+                // Re-sort tested items cleanly by successCount descending
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    let testedPrefix = testResults.filter { $0.index <= idx + 1 }.sorted { lhs, rhs in
+                        if lhs.successCount != rhs.successCount {
+                            return lhs.successCount > rhs.successCount
+                        }
+                        return lhs.avgLatencyMs < rhs.avgLatencyMs
                     }
-                    return lhs.avgLatencyMs < rhs.avgLatencyMs
+                    let untestedSuffix = testResults.filter { $0.index > idx + 1 }.sorted { $0.index < $1.index }
+                    testResults = testedPrefix + untestedSuffix
                 }
 
                 if delayNs > 0 && idx + 1 < candidates.count {
@@ -1033,19 +1277,20 @@ final class AppStore: ObservableObject {
             }
 
             await ByeDPIEngine.shared.stop()
-            activeTestStrategyText = ""
+            testCompletedOnce = true
             isTesting = false
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
 
     private func probeDomainsIsolated(
+        cardID: UUID?,
         domains: [String],
         requestsPerDomain: Int,
         proxyPort: Int,
         timeout: TimeInterval,
         maxConcurrent: Int
-    ) async -> (success: Int, avgMs: Int) {
+    ) async -> Int {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
@@ -1087,8 +1332,11 @@ final class AppStore: ObservableObject {
                 if ok {
                     totalSuccess += 1
                     totalLatencyMs += ms
-                    if dIdx < liveDomainResults.count {
-                        liveDomainResults[dIdx].successCount += 1
+                    if let cid = cardID, let pos = testResults.firstIndex(where: { $0.id == cid }) {
+                        testResults[pos].successCount += 1
+                        if dIdx < testResults[pos].domainResults.count {
+                            testResults[pos].domainResults[dIdx].successCount += 1
+                        }
                     }
                 }
                 if nextJob < jobs.count && !Task.isCancelled {
@@ -1102,8 +1350,7 @@ final class AppStore: ObservableObject {
             }
         }
 
-        let avg = totalSuccess > 0 ? totalLatencyMs / totalSuccess : 0
-        return (totalSuccess, avg)
+        return totalSuccess > 0 ? totalLatencyMs / totalSuccess : 0
     }
 
     private static func singleProbe(domain: String, session: URLSession) async -> (Bool, Int) {
@@ -1134,23 +1381,30 @@ final class AppStore: ObservableObject {
 
     // MARK: - Actions & Persistence
 
-    func applyStrategy(_ strategy: String) {
+    func applyStrategy(_ strategy: String, restartIfConnected: Bool = true) {
         useCommandLine = true
         commandLineArgs = CommandLineParser.resolvePlaceholders(strategy, fakeSNI: testFakeSNI)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        showBanner("Стратегия применена")
+        showBanner(t("Стратегия применена", "Strategy applied"))
+        if restartIfConnected && isConnected {
+            Task {
+                await disconnect()
+                await connect()
+            }
+        }
     }
 
     func importLocalStrategiesFromText(_ raw: String) {
         let parsed = Self.parseStrategiesText(raw)
         guard !parsed.isEmpty else {
-            showBanner("Список стратегий пуст")
+            showBanner(t("Список стратегий пуст", "Strategy list is empty"))
             return
         }
         localStrategiesText = parsed.joined(separator: "\n")
         strategySource = .local
-        showBanner("Загружено стратегий: \(parsed.count)")
+        useCustomTestStrategies = false
+        showBanner("\(t("Загружено стратегий", "Loaded strategies")): \(parsed.count)")
     }
 
     func resetToDefaults() {
@@ -1163,6 +1417,7 @@ final class AppStore: ObservableObject {
         backgroundKeepalive = true
         autoConnectOnLaunch = false
         useCommandLine = true
+        standardUI = StandardUIConfig()
         strategySource = .unofficial
         commandLineArgs = DefaultPresets.unofficialStrategies[0]
         localStrategiesText = DefaultPresets.unofficialStrategies.joined(separator: "\n")
@@ -1171,10 +1426,12 @@ final class AppStore: ObservableObject {
         domainLists = DefaultPresets.domainLists
         testDelaySec = 1
         testRequestsPerDomain = 1
-        testMaxParallel = 16
+        testMaxParallel = 20
         testTimeoutSec = 5
         testFakeSNI = "google.com"
-        showBanner("Настройки сброшены")
+        useCustomTestStrategies = false
+        customTestStrategiesText = DefaultPresets.officialRomanvhtStrategies.joined(separator: "\n")
+        showBanner(t("Настройки сброшены", "Settings reset"))
     }
 
     func makeExportData() -> ExportableSettings {
@@ -1189,6 +1446,7 @@ final class AppStore: ObservableObject {
             autoConnectOnLaunch: autoConnectOnLaunch,
             useCommandLine: useCommandLine,
             commandLineArgs: commandLineArgs,
+            standardUI: standardUI,
             listenIP: listenIP,
             port: port,
             strategySource: strategySource,
@@ -1198,7 +1456,9 @@ final class AppStore: ObservableObject {
             testRequestsPerDomain: testRequestsPerDomain,
             testMaxParallel: testMaxParallel,
             testTimeoutSec: testTimeoutSec,
-            testFakeSNI: testFakeSNI
+            testFakeSNI: testFakeSNI,
+            useCustomTestStrategies: useCustomTestStrategies,
+            customTestStrategiesText: customTestStrategiesText
         )
     }
 
@@ -1213,6 +1473,7 @@ final class AppStore: ObservableObject {
         autoConnectOnLaunch = s.autoConnectOnLaunch
         useCommandLine = s.useCommandLine
         commandLineArgs = s.commandLineArgs
+        standardUI = s.standardUI
         listenIP = s.listenIP
         port = s.port
         strategySource = s.strategySource
@@ -1223,11 +1484,13 @@ final class AppStore: ObservableObject {
         testMaxParallel = s.testMaxParallel
         testTimeoutSec = s.testTimeoutSec
         testFakeSNI = s.testFakeSNI
-        showBanner("Настройки импортированы")
+        useCustomTestStrategies = s.useCustomTestStrategies
+        customTestStrategiesText = s.customTestStrategiesText
+        showBanner(t("Настройки импортированы", "Settings imported"))
     }
 
     func showBanner(_ message: String) {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
             bannerNotice = message
         }
         Task {
@@ -1243,12 +1506,12 @@ final class AppStore: ObservableObject {
     private func persist() {
         guard didBootstrap else { return }
         if let data = try? JSONEncoder().encode(makeExportData()) {
-            UserDefaults.standard.set(data, forKey: "bbdpi.settings.v2")
+            UserDefaults.standard.set(data, forKey: "bbdpi.settings.v3")
         }
     }
 
     private func loadPersisted() {
-        guard let data = UserDefaults.standard.data(forKey: "bbdpi.settings.v2"),
+        guard let data = UserDefaults.standard.data(forKey: "bbdpi.settings.v3"),
               let saved = try? JSONDecoder().decode(ExportableSettings.self, from: data) else {
             return
         }
@@ -1262,6 +1525,7 @@ final class AppStore: ObservableObject {
         autoConnectOnLaunch = saved.autoConnectOnLaunch
         useCommandLine = saved.useCommandLine
         commandLineArgs = saved.commandLineArgs
+        standardUI = saved.standardUI
         listenIP = saved.listenIP
         port = saved.port
         strategySource = saved.strategySource
@@ -1272,6 +1536,8 @@ final class AppStore: ObservableObject {
         testMaxParallel = saved.testMaxParallel
         testTimeoutSec = saved.testTimeoutSec
         testFakeSNI = saved.testFakeSNI
+        useCustomTestStrategies = saved.useCustomTestStrategies
+        customTestStrategiesText = saved.customTestStrategiesText
     }
 }
 
@@ -1288,17 +1554,26 @@ private enum AppRoute: Hashable {
 
 private struct RootContainerView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @State private var path: [AppRoute] = []
     @State private var showExporter = false
     @State private var showImporter = false
+    @State private var showLogExporter = false
+    @State private var exportedLogText = ""
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             NavigationStack(path: $path) {
                 HomeScreen(
                     path: $path,
-                    onExport: { showExporter = true },
-                    onImport: { showImporter = true }
+                    onSaveLogs: {
+                        Task {
+                            exportedLogText = await store.buildLogExportText()
+                            showLogExporter = true
+                        }
+                    }
                 )
                 .navigationDestination(for: AppRoute.self) { route in
                     switch route {
@@ -1320,25 +1595,28 @@ private struct RootContainerView: View {
                     case .domainLists:
                         DomainListsScreen()
                     case .standardEditor:
-                        StandardEditorScreen()
+                        StandardEditorScreen(
+                            onExport: { showExporter = true },
+                            onImport: { showImporter = true }
+                        )
                     }
                 }
             }
-            .tint(BBDTheme.textPrimary)
+            .tint(pal.textPrimary)
 
             if let notice = store.bannerNotice {
                 Text(notice)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(BBDTheme.textPrimary)
+                    .foregroundStyle(pal.textPrimary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .background(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(BBDTheme.surfaceHi)
+                            .fill(pal.surfaceHi)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(BBDTheme.accent.opacity(0.35), lineWidth: 0.75)
+                                    .strokeBorder(pal.accent.opacity(0.45), lineWidth: 0.75)
                             )
                     )
                     .padding(.horizontal, 20)
@@ -1353,7 +1631,7 @@ private struct RootContainerView: View {
             defaultFilename: "byebyedpi-settings"
         ) { result in
             if case .success = result {
-                store.showBanner("Настройки экспортированы")
+                store.showBanner(store.t("Настройки экспортированы", "Settings exported"))
             }
         }
         .fileImporter(
@@ -1367,8 +1645,18 @@ private struct RootContainerView: View {
                    let decoded = try? JSONDecoder().decode(ExportableSettings.self, from: data) {
                     store.importSettings(decoded)
                 } else {
-                    store.showBanner("Неверный формат JSON")
+                    store.showBanner(store.t("Неверный формат JSON", "Invalid JSON format"))
                 }
+            }
+        }
+        .fileExporter(
+            isPresented: $showLogExporter,
+            document: PlainTextDocument(text: exportedLogText),
+            contentType: .plainText,
+            defaultFilename: "byebyedpi-logs"
+        ) { result in
+            if case .success = result {
+                store.showBanner(store.t("Логи сохранены", "Logs saved"))
             }
         }
     }
@@ -1378,9 +1666,7 @@ private struct SettingsDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
     var settings: ExportableSettings
 
-    init(settings: ExportableSettings) {
-        self.settings = settings
-    }
+    init(settings: ExportableSettings) { self.settings = settings }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
@@ -1392,44 +1678,73 @@ private struct SettingsDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(settings)
-        return FileWrapper(regularFileWithContents: data)
+        return FileWrapper(regularFileWithContents: try encoder.encode(settings))
     }
 }
 
-// MARK: - Home Screen
+private struct PlainTextDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    var text: String
+
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents,
+              let str = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        text = str
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
+}
+
+// MARK: - Home Screen (Exact Android Parity: Cyan Idle -> Green Connected + Diagnostics)
 
 private struct HomeScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var path: [AppRoute]
-    let onExport: () -> Void
-    let onImport: () -> Void
+    let onSaveLogs: () -> Void
 
     @State private var showStrategyPicker = false
+    @State private var showDiagnostics = false
+    @State private var diagnosticsText = ""
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 HStack {
                     Text("ByeByeDPI")
                         .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(BBDTheme.textPrimary)
+                        .foregroundStyle(pal.textPrimary)
 
                     Spacer()
 
                     Menu {
-                        Button("Экспорт настроек", action: onExport)
-                        Button("Импорт настроек", action: onImport)
-                        Button("Сбросить настройки", role: .destructive) {
-                            store.resetToDefaults()
+                        Button(store.t("Диагностика", "Diagnostics")) {
+                            Task {
+                                diagnosticsText = await store.buildDiagnosticsReport()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    showDiagnostics = true
+                                }
+                            }
+                        }
+                        Button(store.t("Сохранить логи", "Save logs"), action: onSaveLogs)
+                        Button(store.t("Остановить", "Stop")) {
+                            Task { await store.stopAllFromMenu() }
                         }
                     } label: {
                         Image(systemName: "ellipsis")
                             .rotationEffect(.degrees(90))
                             .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
                             .frame(width: 36, height: 36)
                             .contentShape(Rectangle())
                     }
@@ -1447,48 +1762,51 @@ private struct HomeScreen: View {
                         ZStack {
                             if store.isConnected {
                                 Circle()
-                                    .stroke(BBDTheme.accent.opacity(0.28), lineWidth: 10)
-                                    .frame(width: 152, height: 152)
+                                    .stroke(pal.connectedGreen.opacity(0.24), lineWidth: 10)
+                                    .frame(width: 150, height: 150)
+                                    .transition(.scale.combined(with: .opacity))
                             }
 
                             Circle()
-                                .fill(BBDTheme.accent)
-                                .frame(width: 138, height: 138)
+                                .fill(store.isConnected ? pal.connectedGreen : pal.accent)
+                                .frame(width: 136, height: 136)
                                 .shadow(
-                                    color: store.isConnected ? BBDTheme.accent.opacity(0.30) : .clear,
-                                    radius: 22
+                                    color: store.isConnected ? pal.connectedGreen.opacity(0.32) : .clear,
+                                    radius: 20
                                 )
 
                             if store.isTransitioning {
                                 ProgressView()
-                                    .tint(BBDTheme.bg)
+                                    .tint(store.isConnected ? .white : pal.powerIconIdle)
                                     .scaleEffect(1.3)
                             } else {
                                 Image(systemName: "power")
                                     .font(.system(size: 52, weight: .regular))
-                                    .foregroundStyle(BBDTheme.bg)
+                                    .foregroundStyle(store.isConnected ? Color.white : pal.powerIconIdle)
                             }
                         }
+                        .scaleEffect(store.isTransitioning ? 0.96 : 1.0)
                     }
                     .buttonStyle(.plain)
-                    .animation(.spring(response: 0.32, dampingFraction: 0.8), value: store.isConnected)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.78), value: store.isConnected)
+                    .animation(.easeInOut(duration: 0.2), value: store.isTransitioning)
 
                     Text(store.statusHeadline)
                         .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(store.isConnected ? BBDTheme.accent : BBDTheme.textSecondary)
+                        .foregroundStyle(store.isConnected ? pal.textPrimary : pal.textSecondary)
                         .padding(.top, 6)
 
                     Text(verbatim: "\(store.listenIP):\(String(store.port))")
                         .font(.system(size: 14, weight: .regular))
                         .monospacedDigit()
-                        .foregroundStyle(BBDTheme.textSecondary)
+                        .foregroundStyle(pal.textSecondary)
 
                     Button {
                         showStrategyPicker = true
                     } label: {
                         Text(verbatim: store.commandLineArgs)
-                            .font(.system(size: 13, weight: .regular, design: .monospaced))
-                            .foregroundStyle(BBDTheme.textPrimary.opacity(0.92))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(pal.textPrimary.opacity(0.92))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .padding(.horizontal, 18)
@@ -1496,7 +1814,7 @@ private struct HomeScreen: View {
                             .frame(maxWidth: 276)
                             .background(
                                 Capsule()
-                                    .fill(BBDTheme.surface)
+                                    .fill(pal.surface)
                             )
                     }
                     .buttonStyle(.plain)
@@ -1512,21 +1830,68 @@ private struct HomeScreen: View {
                     ],
                     spacing: 14
                 ) {
-                    HomeTileButton(icon: "slider.horizontal.3", title: "Редактор") {
+                    HomeTileButton(icon: "slider.horizontal.3", title: store.t("Редактор", "Editor")) {
                         path.append(store.useCommandLine ? .editor : .standardEditor)
                     }
-                    HomeTileButton(icon: "gearshape.fill", title: "Настройки") {
+                    HomeTileButton(icon: "gearshape.fill", title: store.t("Настройки", "Settings")) {
                         path.append(.settings)
                     }
-                    HomeTileButton(icon: "speedometer", title: "Подбор") {
+                    HomeTileButton(icon: "speedometer", title: store.t("Подбор", "Test")) {
                         path.append(.tester)
                     }
-                    HomeTileButton(icon: "line.3.horizontal.decrease", title: "Списки") {
+                    HomeTileButton(icon: "line.3.horizontal.decrease", title: store.t("Списки", "Lists")) {
                         path.append(.domainLists)
                     }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 22)
+            }
+
+            if showDiagnostics {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) { showDiagnostics = false }
+                    }
+
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(store.t("Диагностика", "Diagnostics"))
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(pal.textPrimary)
+
+                    ScrollView {
+                        Text(verbatim: diagnosticsText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(pal.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 380)
+
+                    HStack(spacing: 22) {
+                        Spacer()
+                        Button(store.t("Отмена", "Cancel")) {
+                            withAnimation(.easeInOut(duration: 0.18)) { showDiagnostics = false }
+                        }
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(pal.accent)
+
+                        Button(store.t("Копировать", "Copy")) {
+                            UIPasteboard.general.string = diagnosticsText
+                            withAnimation(.easeInOut(duration: 0.18)) { showDiagnostics = false }
+                            store.showBanner(store.t("Диагностика скопирована", "Diagnostics copied"))
+                        }
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(pal.accent)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 340)
+                .background(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(pal.dialog)
+                )
+                .padding(.horizontal, 20)
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
         .navigationBarHidden(true)
@@ -1538,9 +1903,12 @@ private struct HomeScreen: View {
 }
 
 private struct HomeTileButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let icon: String
     let title: String
     let action: () -> Void
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         Button {
@@ -1550,17 +1918,17 @@ private struct HomeTileButton: View {
             VStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(BBDTheme.accent)
+                    .foregroundStyle(pal.accent)
 
                 Text(title)
                     .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(BBDTheme.textSecondary)
+                    .foregroundStyle(pal.textSecondary)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 108)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(BBDTheme.bgElevated)
+                    .fill(pal.bgElevated)
             )
         }
         .buttonStyle(.plain)
@@ -1569,18 +1937,21 @@ private struct HomeTileButton: View {
 
 private struct StrategyQuickPickerSheet: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var showStratsImporter = false
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                BBDTheme.bg.ignoresSafeArea()
+                pal.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
                     Picker("Источник", selection: $store.strategySource) {
                         Text("romanvht").tag(StrategySource.official)
                         Text("Returner-w0wer").tag(StrategySource.unofficial)
-                        Text("Локальный").tag(StrategySource.local)
+                        Text(store.t("Локальный", "Local")).tag(StrategySource.local)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
@@ -1591,9 +1962,9 @@ private struct StrategyQuickPickerSheet: View {
                             Button {
                                 showStratsImporter = true
                             } label: {
-                                Label("Файл *.strats", systemImage: "doc")
+                                Label(store.t("Файл *.strats", "*.strats file"), systemImage: "doc")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(BBDTheme.accent)
+                                    .foregroundStyle(pal.accent)
                             }
                             Spacer()
                             Button {
@@ -1601,9 +1972,9 @@ private struct StrategyQuickPickerSheet: View {
                                     store.importLocalStrategiesFromText(clip)
                                 }
                             } label: {
-                                Label("Из буфера", systemImage: "doc.on.clipboard")
+                                Label(store.t("Из буфера", "From clipboard"), systemImage: "doc.on.clipboard")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(BBDTheme.accent)
+                                    .foregroundStyle(pal.accent)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1621,28 +1992,28 @@ private struct StrategyQuickPickerSheet: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         HStack {
-                                            Text("Стратегия #\(idx + 1)")
+                                            Text("#\(idx + 1)")
                                                 .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(isSelected ? BBDTheme.accent : BBDTheme.textPrimary)
+                                                .foregroundStyle(isSelected ? pal.accent : pal.textPrimary)
                                             Spacer()
                                             if isSelected {
                                                 Image(systemName: "checkmark.circle.fill")
-                                                    .foregroundStyle(BBDTheme.accent)
+                                                    .foregroundStyle(pal.accent)
                                             }
                                         }
                                         Text(verbatim: resolved)
                                             .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(BBDTheme.textSecondary)
+                                            .foregroundStyle(pal.textSecondary)
                                             .multilineTextAlignment(.leading)
                                     }
                                     .padding(14)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(
                                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(BBDTheme.surface)
+                                            .fill(pal.surface)
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .strokeBorder(isSelected ? BBDTheme.accent.opacity(0.6) : .clear, lineWidth: 1)
+                                                    .strokeBorder(isSelected ? pal.accent.opacity(0.6) : .clear, lineWidth: 1)
                                             )
                                     )
                                 }
@@ -1653,12 +2024,12 @@ private struct StrategyQuickPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle("Выбор стратегии")
+            .navigationTitle(store.t("Выбор стратегии", "Select strategy"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Готово") { dismiss() }
-                        .foregroundStyle(BBDTheme.accent)
+                    Button(store.t("Готово", "Done")) { dismiss() }
+                        .foregroundStyle(pal.accent)
                 }
             }
             .fileImporter(
@@ -1671,7 +2042,7 @@ private struct StrategyQuickPickerSheet: View {
                     if let text = try? String(contentsOf: url, encoding: .utf8) {
                         store.importLocalStrategiesFromText(text)
                     } else {
-                        store.showBanner("Не удалось прочитать файл")
+                        store.showBanner(store.t("Не удалось прочитать файл", "Failed to read file"))
                     }
                 }
             }
@@ -1679,116 +2050,107 @@ private struct StrategyQuickPickerSheet: View {
     }
 }
 
-// MARK: - Command-Line Editor
+// MARK: - Command-Line Editor (Exact Android 00:02–00:09 layout + modal edit)
 
 private struct CommandLineEditorScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     let onExport: () -> Void
     let onImport: () -> Void
 
-    @State private var draftArgs: String = ""
+    @State private var showEditDialog = false
+    @State private var draftArgs = ""
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                BBDNavHeader(title: "Настройки", onBack: {
-                    store.commandLineArgs = draftArgs.trimmingCharacters(in: .whitespacesAndNewlines)
-                    dismiss()
-                }) {
+                BBDNavHeader(title: store.t("Настройки", "Settings"), onBack: { dismiss() }) {
                     Menu {
-                        Button("Экспорт настроек", action: onExport)
-                        Button("Импорт настроек", action: onImport)
-                        Button("Сбросить настройки", role: .destructive) {
+                        Button(store.t("Экспорт настроек", "Export settings"), action: onExport)
+                        Button(store.t("Импорт настроек", "Import settings"), action: onImport)
+                        Button(store.t("Сбросить настройки", "Reset settings"), role: .destructive) {
                             store.resetToDefaults()
-                            draftArgs = store.commandLineArgs
                         }
                     } label: {
                         Image(systemName: "ellipsis")
                             .rotationEffect(.degrees(90))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
                             .frame(width: 34, height: 34)
                     }
                 }
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("Аргументы командной строки")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                        Button {
+                            draftArgs = store.commandLineArgs
+                            withAnimation(.easeInOut(duration: 0.18)) { showEditDialog = true }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(store.t("Аргументы командной строки", "Command line arguments"))
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(pal.textPrimary)
 
-                        TextEditor(text: $draftArgs)
-                            .font(.system(size: 14, design: .monospaced))
-                            .foregroundStyle(BBDTheme.textSecondary)
-                            .scrollContentBackground(.hidden)
-                            .frame(minHeight: 110)
-                            .padding(10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(BBDTheme.bgElevated)
-                            )
-                            .onChange(of: draftArgs) { newValue in
-                                store.commandLineArgs = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                Text(verbatim: store.commandLineArgs.isEmpty ? store.t("Не задано", "Not set") : store.commandLineArgs)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(pal.textSecondary)
+                                    .multilineTextAlignment(.leading)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
 
                         HStack(spacing: 28) {
-                            Button("Очистить") {
-                                draftArgs = ""
+                            Button(store.t("Очистить", "Clear")) {
                                 store.commandLineArgs = ""
                             }
                             .font(.system(size: 15))
-                            .foregroundStyle(BBDTheme.textSecondary)
+                            .foregroundStyle(pal.textSecondary)
 
-                            Button("Вставить") {
+                            Button(store.t("Вставить", "Paste")) {
                                 if let pasted = UIPasteboard.general.string {
-                                    draftArgs = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    store.commandLineArgs = draftArgs
+                                    store.applyStrategy(pasted)
                                 }
                             }
                             .font(.system(size: 15))
-                            .foregroundStyle(BBDTheme.textSecondary)
+                            .foregroundStyle(pal.textSecondary)
 
                             Spacer()
-
-                            Button("Применить") {
-                                store.applyStrategy(draftArgs)
-                                dismiss()
-                            }
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(BBDTheme.accent)
                         }
                         .padding(.top, 2)
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
 
                         Text("\(store.strategySource.rawValue) (\(store.activeSourceStrategies.count))")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(BBDTheme.accent)
+                            .foregroundStyle(pal.accent)
 
                         ForEach(Array(store.activeSourceStrategies.enumerated()), id: \.offset) { idx, rawStrat in
                             let strat = CommandLineParser.resolvePlaceholders(rawStrat, fakeSNI: store.testFakeSNI)
-                            let selected = draftArgs.trimmingCharacters(in: .whitespacesAndNewlines) == strat
+                            let selected = store.commandLineArgs == strat
                             Button {
-                                draftArgs = strat
                                 store.applyStrategy(strat)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
                                         Text("#\(idx + 1)")
                                             .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(selected ? BBDTheme.accent : BBDTheme.textPrimary)
+                                            .foregroundStyle(selected ? pal.accent : pal.textPrimary)
                                         Spacer()
                                         if selected {
-                                            Text("Активна")
+                                            Text(store.t("Активна", "Active"))
                                                 .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(BBDTheme.accent)
+                                                .foregroundStyle(pal.accent)
                                         }
                                     }
                                     Text(verbatim: strat)
                                         .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(BBDTheme.textSecondary)
+                                        .foregroundStyle(pal.textSecondary)
                                         .lineLimit(3)
                                         .multilineTextAlignment(.leading)
                                 }
@@ -1796,10 +2158,10 @@ private struct CommandLineEditorScreen: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(selected ? BBDTheme.surfaceHi : BBDTheme.bgElevated)
+                                        .fill(selected ? pal.surfaceHi : pal.bgElevated)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(selected ? BBDTheme.accent.opacity(0.5) : .clear, lineWidth: 1)
+                                                .strokeBorder(selected ? pal.accent.opacity(0.5) : .clear, lineWidth: 1)
                                         )
                                 )
                             }
@@ -1811,74 +2173,209 @@ private struct CommandLineEditorScreen: View {
                     .padding(.bottom, 28)
                 }
             }
-        }
-        .navigationBarHidden(true)
-        .onAppear {
-            draftArgs = store.commandLineArgs
-        }
-    }
-}
 
-// MARK: - Standard GUI Editor
+            if showEditDialog {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { showEditDialog = false } }
 
-private struct StandardEditorScreen: View {
-    @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack {
-            BBDTheme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                BBDNavHeader(title: "Стандартный редактор", onBack: { dismiss() })
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        StdField(title: "OOB позиция (-o)", text: $store.stdOobPos)
-                        StdField(title: "Split позиция (-s)", text: $store.stdSplitPos)
-                        StdField(title: "Disorder позиция (-d)", text: $store.stdDisorderPos)
-                        StdField(title: "TLS Record (-r)", text: $store.stdTlsRecPos)
-                        StdField(title: "Fake TTL (-t)", text: $store.stdFakeTTL)
-                        StdField(title: "Fake SNI (-n)", text: $store.stdFakeSNI)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Сгенерированная команда")
-                                .font(.system(size: 12))
-                                .foregroundStyle(BBDTheme.accent)
-                            Text(verbatim: store.commandLineArgs)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(BBDTheme.textSecondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(BBDTheme.surface))
+                TextInputDialogCard(
+                    title: store.t("Аргументы командной строки", "Command line arguments"),
+                    placeholder: "-o1 -s1+s -r-5+se",
+                    text: $draftArgs,
+                    keyboard: .asciiCapable,
+                    onSave: {
+                        store.applyStrategy(draftArgs)
+                        withAnimation(.easeInOut(duration: 0.18)) { showEditDialog = false }
+                    },
+                    onCancel: {
+                        withAnimation(.easeInOut(duration: 0.18)) { showEditDialog = false }
                     }
-                    .padding(18)
-                }
+                )
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
         .navigationBarHidden(true)
     }
 }
 
-private struct StdField: View {
-    let title: String
-    @Binding var text: String
+// MARK: - Full Android Standard UI Editor
+
+private enum StandardDialogField: Identifiable {
+    case maxConn, bufferSize, defaultTTL, desyncMethod, splitPos, fakeTTL, fakeOffset, fakeSNI, oobData, tlsPos
+    var id: Int { hashValue }
+}
+
+private struct StandardEditorScreen: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
+    let onExport: () -> Void
+    let onImport: () -> Void
+
+    @State private var activeDialog: StandardDialogField? = nil
+    @State private var inputBuffer: String = ""
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(BBDTheme.textSecondary)
-            TextField("", text: $text)
-                .font(.system(size: 15, design: .monospaced))
-                .foregroundStyle(BBDTheme.textPrimary)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 10).fill(BBDTheme.surface))
+        ZStack {
+            pal.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                BBDNavHeader(title: store.t("Настройки", "Settings"), onBack: { dismiss() }) {
+                    Menu {
+                        Button(store.t("Экспорт настроек", "Export settings"), action: onExport)
+                        Button(store.t("Импорт настроек", "Import settings"), action: onImport)
+                        Button(store.t("Сбросить настройки", "Reset settings"), role: .destructive) {
+                            store.standardUI = StandardUIConfig()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .rotationEffect(.degrees(90))
+                            .foregroundStyle(pal.textPrimary)
+                            .frame(width: 34, height: 34)
+                    }
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHeader("ByeDPI")
+
+                        SettingsRow(icon: nil, title: store.t("Макс. соединений", "Max connections"), subtitle: store.standardUI.maxConnections) {
+                            inputBuffer = store.standardUI.maxConnections
+                            activeDialog = .maxConn
+                        }
+                        SettingsRow(icon: nil, title: store.t("Размер буфера", "Buffer size"), subtitle: store.standardUI.bufferSize) {
+                            inputBuffer = store.standardUI.bufferSize
+                            activeDialog = .bufferSize
+                        }
+                        SettingsToggleRow(icon: nil, title: store.t("Без домена (-N)", "No domain (-N)"), isOn: $store.standardUI.noDomain)
+                        SettingsToggleRow(icon: nil, title: store.t("Свой TTL", "Custom TTL"), isOn: $store.standardUI.customTTL)
+                        SettingsRow(icon: nil, title: store.t("TTL по умолчанию", "Default TTL"), subtitle: store.standardUI.defaultTTL, disabled: !store.standardUI.customTTL) {
+                            inputBuffer = store.standardUI.defaultTTL
+                            activeDialog = .defaultTTL
+                        }
+
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader(store.t("Десинхронизация", "Desync"))
+
+                        SettingsToggleRow(icon: nil, title: "HTTP", isOn: $store.standardUI.desyncHttp)
+                        SettingsToggleRow(icon: nil, title: "HTTPS (TLS)", isOn: $store.standardUI.desyncHttps)
+                        SettingsToggleRow(icon: nil, title: "UDP", isOn: $store.standardUI.desyncUdp)
+
+                        SettingsRow(icon: nil, title: store.t("Метод десинхронизации", "Desync method"), subtitle: store.standardUI.desyncMethod.rawValue) {
+                            activeDialog = .desyncMethod
+                        }
+                        SettingsRow(icon: nil, title: store.t("Позиция разделения", "Split position"), subtitle: store.standardUI.splitPosition) {
+                            inputBuffer = store.standardUI.splitPosition
+                            activeDialog = .splitPos
+                        }
+                        SettingsToggleRow(icon: nil, title: store.t("Разделение в хосте (+h)", "Split at host (+h)"), isOn: $store.standardUI.splitAtHost)
+                        SettingsToggleRow(icon: nil, title: "Drop SACK (-Y)", isOn: $store.standardUI.dropSack)
+                        SettingsRow(icon: nil, title: "Fake TTL", subtitle: store.standardUI.fakeTTL) {
+                            inputBuffer = store.standardUI.fakeTTL
+                            activeDialog = .fakeTTL
+                        }
+                        SettingsRow(icon: nil, title: "Fake offset", subtitle: store.standardUI.fakeOffset) {
+                            inputBuffer = store.standardUI.fakeOffset
+                            activeDialog = .fakeOffset
+                        }
+                        SettingsRow(icon: nil, title: "Fake SNI", subtitle: store.standardUI.fakeSNI) {
+                            inputBuffer = store.standardUI.fakeSNI
+                            activeDialog = .fakeSNI
+                        }
+                        SettingsRow(icon: nil, title: "OOB data", subtitle: store.standardUI.oobData) {
+                            inputBuffer = store.standardUI.oobData
+                            activeDialog = .oobData
+                        }
+
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader("HTTP / TLS")
+
+                        SettingsToggleRow(icon: nil, title: store.t("Смешанный регистр Host", "Mixed case Host"), isOn: $store.standardUI.hostMixedCase)
+                        SettingsToggleRow(icon: nil, title: store.t("Смешанный регистр домена", "Mixed case Domain"), isOn: $store.standardUI.domainMixedCase)
+                        SettingsToggleRow(icon: nil, title: store.t("Удалить пробелы в Host", "Remove Host spaces"), isOn: $store.standardUI.hostRemoveSpaces)
+                        SettingsToggleRow(icon: nil, title: store.t("Разделение TLS-записи", "TLS record split"), isOn: $store.standardUI.tlsRecordSplit)
+                        SettingsRow(icon: nil, title: store.t("Позиция TLS-записи", "TLS record split pos"), subtitle: store.standardUI.tlsRecordSplitPosition, disabled: !store.standardUI.tlsRecordSplit) {
+                            inputBuffer = store.standardUI.tlsRecordSplitPosition
+                            activeDialog = .tlsPos
+                        }
+                        SettingsToggleRow(icon: nil, title: store.t("Разделение TLS в SNI (+s)", "TLS split at SNI (+s)"), isOn: $store.standardUI.tlsRecordSplitAtSNI)
+                    }
+                    .padding(.bottom, 28)
+                }
+            }
+
+            if let field = activeDialog {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .onTapGesture { activeDialog = nil }
+
+                if field == .desyncMethod {
+                    RadioDialogCard(
+                        title: store.t("Метод десинхронизации", "Desync method"),
+                        options: DesyncMethod.allCases,
+                        selected: store.standardUI.desyncMethod,
+                        label: { $0.rawValue },
+                        onSelect: { method in
+                            store.standardUI.desyncMethod = method
+                            activeDialog = nil
+                        },
+                        onCancel: { activeDialog = nil }
+                    )
+                } else {
+                    TextInputDialogCard(
+                        title: titleFor(field),
+                        placeholder: "",
+                        text: $inputBuffer,
+                        keyboard: field == .fakeSNI || field == .splitPos || field == .tlsPos || field == .oobData ? .asciiCapable : .numberPad,
+                        onSave: {
+                            applyStandard(field)
+                            activeDialog = nil
+                        },
+                        onCancel: { activeDialog = nil }
+                    )
+                }
+            }
+        }
+        .navigationBarHidden(true)
+    }
+
+    private func titleFor(_ f: StandardDialogField) -> String {
+        switch f {
+        case .maxConn: return store.t("Макс. соединений", "Max connections")
+        case .bufferSize: return store.t("Размер буфера", "Buffer size")
+        case .defaultTTL: return "TTL"
+        case .splitPos: return store.t("Позиция разделения", "Split position")
+        case .fakeTTL: return "Fake TTL"
+        case .fakeOffset: return "Fake offset"
+        case .fakeSNI: return "Fake SNI"
+        case .oobData: return "OOB data"
+        case .tlsPos: return store.t("Позиция TLS-записи", "TLS split position")
+        default: return ""
+        }
+    }
+
+    private func applyStandard(_ f: StandardDialogField) {
+        let t = inputBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        switch f {
+        case .maxConn: store.standardUI.maxConnections = t
+        case .bufferSize: store.standardUI.bufferSize = t
+        case .defaultTTL: store.standardUI.defaultTTL = t
+        case .splitPos: store.standardUI.splitPosition = t
+        case .fakeTTL: store.standardUI.fakeTTL = t
+        case .fakeOffset: store.standardUI.fakeOffset = t
+        case .fakeSNI: store.standardUI.fakeSNI = t
+        case .oobData: store.standardUI.oobData = t
+        case .tlsPos: store.standardUI.tlsRecordSplitPosition = t
+        default: break
         }
     }
 }
 
-// MARK: - Settings Screen
+// MARK: - Settings Screen (Exact Android Parity)
 
 private enum ActiveSettingsDialog: Identifiable {
     case language
@@ -1897,6 +2394,7 @@ private enum ActiveSettingsDialog: Identifiable {
 
 private struct SettingsScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Binding var path: [AppRoute]
     let onExport: () -> Void
@@ -1906,37 +2404,39 @@ private struct SettingsScreen: View {
     @State private var textInput: String = ""
     @State private var showStratsImporter = false
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                BBDNavHeader(title: "Настройки", onBack: { dismiss() }) {
+                BBDNavHeader(title: store.t("Настройки", "Settings"), onBack: { dismiss() }) {
                     Menu {
-                        Button("Экспорт настроек", action: onExport)
-                        Button("Импорт настроек", action: onImport)
-                        Button("Сбросить настройки", role: .destructive) {
+                        Button(store.t("Экспорт настроек", "Export settings"), action: onExport)
+                        Button(store.t("Импорт настроек", "Import settings"), action: onImport)
+                        Button(store.t("Сбросить настройки", "Reset settings"), role: .destructive) {
                             store.resetToDefaults()
                         }
                     } label: {
                         Image(systemName: "ellipsis")
                             .rotationEffect(.degrees(90))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
                             .frame(width: 34, height: 34)
                     }
                 }
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        SectionHeader("Общие")
+                        SectionHeader(store.t("Общие", "General"))
 
-                        SettingsRow(icon: "globe", title: "Язык", subtitle: store.language.rawValue) {
+                        SettingsRow(icon: "globe", title: store.t("Язык", "Language"), subtitle: store.language.rawValue) {
                             dialog = .language
                         }
-                        SettingsRow(icon: "paintpalette.fill", title: "Тема", subtitle: store.theme.rawValue) {
+                        SettingsRow(icon: "paintpalette.fill", title: store.t("Тема", "Theme"), subtitle: store.theme.rawValue) {
                             dialog = .theme
                         }
-                        SettingsRow(icon: "key.fill", title: "Режим", subtitle: store.mode.rawValue) {
+                        SettingsRow(icon: "key.fill", title: store.t("Режим", "Mode"), subtitle: store.mode.rawValue) {
                             dialog = .mode
                         }
                         SettingsRow(
@@ -1949,37 +2449,37 @@ private struct SettingsScreen: View {
                         SettingsToggleRow(icon: "point.3.connected.trianglepath.dotted", title: "IPv6", isOn: $store.ipv6Enabled)
                         SettingsRow(
                             icon: "line.3.horizontal.decrease",
-                            title: "Фильтр приложений",
-                            subtitle: store.filterMode == .none ? "Нет" : "\(store.filterMode.rawValue) (\(store.enabledDomains.count))"
+                            title: store.t("Фильтр приложений", "Domain filter"),
+                            subtitle: store.filterMode == .none ? store.t("Нет", "None") : "\(store.filterMode.rawValue) (\(store.enabledDomains.count))"
                         ) {
                             dialog = .filter
                         }
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
-                        SectionHeader("Автоматизация")
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader(store.t("Автоматизация", "Automation"))
 
                         SettingsToggleRow(
                             icon: "power",
-                            title: "Автозапуск в фоне при подключении",
+                            title: store.t("Автозапуск при подключении в фоне", "Background keepalive"),
                             isOn: $store.backgroundKeepalive
                         )
                         SettingsToggleRow(
                             icon: "arrow.triangle.2.circlepath",
-                            title: "Автоматическое подключение при открытии ByeByeDPI",
+                            title: store.t("Автоматическое подключение при открытии ByeByeDPI", "Auto-connect on launch"),
                             isOn: $store.autoConnectOnLaunch
                         )
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
                         SectionHeader("ByeDPI")
 
                         SettingsToggleRow(
                             icon: "terminal.fill",
-                            title: "Использовать командную строку",
+                            title: store.t("Использовать командную строку", "Use command line"),
                             isOn: $store.useCommandLine
                         )
                         SettingsRow(
                             icon: "slider.horizontal.3",
-                            title: "Стандартный редактор",
+                            title: store.t("Стандартный редактор", "Standard editor"),
                             subtitle: nil,
                             disabled: store.useCommandLine
                         ) {
@@ -1987,7 +2487,7 @@ private struct SettingsScreen: View {
                         }
                         SettingsRow(
                             icon: "chevron.left.forwardslash.chevron.right",
-                            title: "Редактор командной строки",
+                            title: store.t("Редактор командной строки", "Command line editor"),
                             subtitle: nil,
                             disabled: !store.useCommandLine
                         ) {
@@ -1995,52 +2495,62 @@ private struct SettingsScreen: View {
                         }
                         SettingsRow(
                             icon: "speedometer",
-                            title: "Подбор стратегий",
-                            subtitle: "Тестирование работы подготовленных аргументов командной строки"
+                            title: store.t("Подбор стратегий", "Strategy test"),
+                            subtitle: store.t("Тестирование работы подготовленных аргументов командной строки", "Test prepared command-line strategies")
                         ) {
                             path.append(.tester)
                         }
                         SettingsRow(
                             icon: "tray.full.fill",
-                            title: "Источник стратегий",
+                            title: store.t("Источник стратегий", "Strategy source"),
                             subtitle: store.strategySource.rawValue
                         ) {
                             dialog = .strategySource
                         }
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
-                        SectionHeader("Прокси")
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader(store.t("Прокси", "Proxy"))
 
-                        SettingsRow(icon: "laptopcomputer", title: "Прослушиваемый IP", subtitle: store.listenIP) {
+                        SettingsRow(icon: "laptopcomputer", title: store.t("Прослушиваемый IP", "Listen IP"), subtitle: store.listenIP) {
                             textInput = store.listenIP
                             dialog = .listenIP
                         }
-                        SettingsRow(icon: "clock", title: "Порт", subtitle: String(store.port)) {
+                        SettingsRow(icon: "clock", title: store.t("Порт", "Port"), subtitle: String(store.port)) {
                             textInput = String(store.port)
                             dialog = .port
                         }
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
-                        SectionHeader("Списки")
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader(store.t("Списки", "Lists"))
 
                         SettingsRow(
                             icon: "folder.fill",
-                            title: "Списки доменов",
-                            subtitle: "Выбрано доменов: \(store.enabledDomains.count)"
+                            title: store.t("Списки доменов", "Domain lists"),
+                            subtitle: store.enabledDomainListNames
                         ) {
                             path.append(.domainLists)
                         }
 
-                        Divider().overlay(BBDTheme.divider).padding(.vertical, 8)
-                        SectionHeader("О программе")
+                        Divider().overlay(pal.divider).padding(.vertical, 8)
+                        SectionHeader(store.t("О программе", "About"))
 
+                        if let tgURL = URL(string: "https://t.me/byebyedpi_group") {
+                            Link(destination: tgURL) {
+                                SettingsRowContent(icon: "paperplane.fill", title: store.t("Группа Telegram", "Telegram group"), subtitle: nil)
+                            }
+                        }
                         if let ghURL = URL(string: "https://github.com/romanvht/ByeByeDPI") {
                             Link(destination: ghURL) {
-                                SettingsRowContent(icon: "chevron.left.forwardslash.chevron.right", title: "Исходный код", subtitle: nil)
+                                SettingsRowContent(icon: "chevron.left.forwardslash.chevron.right", title: store.t("Исходный код", "Source code"), subtitle: nil)
+                            }
+                        }
+                        if let guideURL = URL(string: "https://github.com/romanvht/ByeByeDPI#readme") {
+                            Link(destination: guideURL) {
+                                SettingsRowContent(icon: "book.fill", title: store.t("Инструкция", "Manual"), subtitle: nil)
                             }
                         }
                         SettingsRowContent(icon: "info.circle", title: "ByeByeDPI", subtitle: "1.8.2")
-                        SettingsRowContent(icon: "info.circle", title: "ByeDPI", subtitle: "0.17.3")
+                        SettingsRowContent(icon: "info.circle", title: "ByeDPI", subtitle: "0.17.3 (ba53229)")
                     }
                     .padding(.bottom, 32)
                 }
@@ -2067,7 +2577,7 @@ private struct SettingsScreen: View {
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
                     store.importLocalStrategiesFromText(text)
                 } else {
-                    store.showBanner("Не удалось прочитать файл")
+                    store.showBanner(store.t("Не удалось прочитать файл", "Failed to read file"))
                 }
             }
         }
@@ -2078,7 +2588,7 @@ private struct SettingsScreen: View {
         switch item {
         case .language:
             RadioDialogCard(
-                title: "Язык",
+                title: store.t("Язык", "Language"),
                 options: AppLanguage.allCases,
                 selected: store.language,
                 label: { $0.rawValue },
@@ -2087,7 +2597,7 @@ private struct SettingsScreen: View {
             )
         case .theme:
             RadioDialogCard(
-                title: "Тема",
+                title: store.t("Тема", "Theme"),
                 options: AppColorTheme.allCases,
                 selected: store.theme,
                 label: { $0.rawValue },
@@ -2096,7 +2606,7 @@ private struct SettingsScreen: View {
             )
         case .mode:
             RadioDialogCard(
-                title: "Режим",
+                title: store.t("Режим", "Mode"),
                 options: EngineMode.allCases,
                 selected: store.mode,
                 label: { $0.rawValue },
@@ -2122,7 +2632,7 @@ private struct SettingsScreen: View {
             )
         case .filter:
             RadioDialogCard(
-                title: "Фильтр приложений",
+                title: store.t("Фильтр приложений", "Domain filter"),
                 options: FilterMode.allCases,
                 selected: store.filterMode,
                 label: { $0.rawValue },
@@ -2131,12 +2641,13 @@ private struct SettingsScreen: View {
             )
         case .strategySource:
             RadioDialogCard(
-                title: "Источник стратегий",
+                title: store.t("Источник стратегий", "Strategy source"),
                 options: StrategySource.allCases,
                 selected: store.strategySource,
                 label: { $0.rawValue },
                 onSelect: { src in
                     store.strategySource = src
+                    store.useCustomTestStrategies = false
                     if src == .local {
                         dialog = .localSourceMenu
                     } else {
@@ -2147,17 +2658,17 @@ private struct SettingsScreen: View {
             )
         case .localSourceMenu:
             VStack(alignment: .leading, spacing: 16) {
-                Text("Локальные стратегии")
+                Text(store.t("Локальный список стратегий", "Local strategy list"))
                     .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(BBDTheme.textPrimary)
+                    .foregroundStyle(pal.textPrimary)
 
                 Button {
                     dialog = nil
                     showStratsImporter = true
                 } label: {
-                    Label("Открыть файл *.strats", systemImage: "doc.fill")
+                    Label(store.t("Открыть файл *.strats", "Open *.strats file"), systemImage: "doc.fill")
                         .font(.system(size: 15))
-                        .foregroundStyle(BBDTheme.accent)
+                        .foregroundStyle(pal.accent)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 6)
                 }
@@ -2166,31 +2677,31 @@ private struct SettingsScreen: View {
                     if let clip = UIPasteboard.general.string {
                         store.importLocalStrategiesFromText(clip)
                     } else {
-                        store.showBanner("Буфер обмена пуст")
+                        store.showBanner(store.t("Буфер обмена пуст", "Clipboard is empty"))
                     }
                     dialog = nil
                 } label: {
-                    Label("Загрузить из буфера обмена", systemImage: "doc.on.clipboard")
+                    Label(store.t("Вставить из буфера обмена", "Paste from clipboard"), systemImage: "doc.on.clipboard")
                         .font(.system(size: 15))
-                        .foregroundStyle(BBDTheme.accent)
+                        .foregroundStyle(pal.accent)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 6)
                 }
 
                 HStack {
                     Spacer()
-                    Button("Закрыть") { dialog = nil }
+                    Button(store.t("Закрыть", "Close")) { dialog = nil }
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(BBDTheme.textSecondary)
+                        .foregroundStyle(pal.textSecondary)
                 }
             }
             .padding(24)
             .frame(maxWidth: 330)
-            .background(RoundedRectangle(cornerRadius: 24).fill(BBDTheme.dialog))
+            .background(RoundedRectangle(cornerRadius: 24).fill(pal.dialog))
             .padding(.horizontal, 24)
         case .customDNS:
             TextInputDialogCard(
-                title: "Свой DNS",
+                title: "DNS",
                 placeholder: "1.1.1.1",
                 text: $textInput,
                 keyboard: .numbersAndPunctuation,
@@ -2203,7 +2714,7 @@ private struct SettingsScreen: View {
             )
         case .listenIP:
             TextInputDialogCard(
-                title: "Прослушиваемый IP",
+                title: store.t("Прослушиваемый IP", "Listen IP"),
                 placeholder: "127.0.0.1",
                 text: $textInput,
                 keyboard: .numbersAndPunctuation,
@@ -2216,7 +2727,7 @@ private struct SettingsScreen: View {
             )
         case .port:
             TextInputDialogCard(
-                title: "Порт",
+                title: store.t("Порт", "Port"),
                 placeholder: "1080",
                 text: $textInput,
                 keyboard: .numberPad,
@@ -2235,6 +2746,8 @@ private struct SettingsScreen: View {
 // MARK: - Material You Dialog Cards
 
 private struct RadioDialogCard<T: Identifiable & Equatable>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var store: AppStore
     let title: String
     var subtitle: String? = nil
     let options: [T]
@@ -2243,16 +2756,18 @@ private struct RadioDialogCard<T: Identifiable & Equatable>: View {
     let onSelect: (T) -> Void
     let onCancel: () -> Void
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(BBDTheme.textPrimary)
+                    .foregroundStyle(pal.textPrimary)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 12))
-                        .foregroundStyle(BBDTheme.textSecondary)
+                        .foregroundStyle(pal.textSecondary)
                 }
             }
 
@@ -2266,17 +2781,17 @@ private struct RadioDialogCard<T: Identifiable & Equatable>: View {
                         HStack(spacing: 16) {
                             ZStack {
                                 Circle()
-                                    .stroke(isSelected ? BBDTheme.accent : BBDTheme.textSecondary, lineWidth: 2)
+                                    .stroke(isSelected ? pal.accent : pal.textSecondary, lineWidth: 2)
                                     .frame(width: 20, height: 20)
                                 if isSelected {
                                     Circle()
-                                        .fill(BBDTheme.accent)
+                                        .fill(pal.accent)
                                         .frame(width: 10, height: 10)
                                 }
                             }
                             Text(label(option))
                                 .font(.system(size: 16))
-                                .foregroundStyle(BBDTheme.textPrimary)
+                                .foregroundStyle(pal.textPrimary)
                                 .multilineTextAlignment(.leading)
                             Spacer()
                         }
@@ -2288,22 +2803,24 @@ private struct RadioDialogCard<T: Identifiable & Equatable>: View {
 
             HStack {
                 Spacer()
-                Button("Отмена") { onCancel() }
+                Button(store.t("Отмена", "Cancel")) { onCancel() }
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(BBDTheme.accent)
+                    .foregroundStyle(pal.accent)
             }
         }
         .padding(24)
         .frame(maxWidth: 330)
         .background(
             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(BBDTheme.dialog)
+                .fill(pal.dialog)
         )
         .padding(.horizontal, 24)
     }
 }
 
 private struct TextInputDialogCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var store: AppStore
     let title: String
     let placeholder: String
     @Binding var text: String
@@ -2311,59 +2828,65 @@ private struct TextInputDialogCard: View {
     let onSave: () -> Void
     let onCancel: () -> Void
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(title)
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(BBDTheme.textPrimary)
+                .foregroundStyle(pal.textPrimary)
 
-            TextField(placeholder, text: $text)
-                .keyboardType(keyboard)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .font(.system(size: 16, design: .monospaced))
-                .foregroundStyle(BBDTheme.textPrimary)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(BBDTheme.bg)
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BBDTheme.accent.opacity(0.45), lineWidth: 1))
-                )
+            VStack(spacing: 6) {
+                TextField(placeholder, text: $text)
+                    .keyboardType(keyboard)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .font(.system(size: 16))
+                    .foregroundStyle(pal.textPrimary)
+                    .padding(.vertical, 6)
+
+                Rectangle()
+                    .fill(pal.accent)
+                    .frame(height: 1.5)
+            }
 
             HStack(spacing: 20) {
                 Spacer()
-                Button("Отмена") { onCancel() }
+                Button(store.t("Отмена", "Cancel")) { onCancel() }
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(BBDTheme.textSecondary)
-                Button("ОК") { onSave() }
+                    .foregroundStyle(pal.accent)
+                Button(store.t("ОК", "OK")) { onSave() }
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(BBDTheme.accent)
+                    .foregroundStyle(pal.accent)
             }
         }
         .padding(24)
         .frame(maxWidth: 330)
         .background(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(BBDTheme.dialog)
+                .fill(pal.dialog)
         )
         .padding(.horizontal, 24)
     }
 }
 
-// MARK: - Strategy Tester Screen (matching Android Screenshots 1, 2, 4)
+// MARK: - Strategy Tester Screen (Exact Android Video 00:50–01:38 Layout & Animations)
 
 private struct StrategyTesterScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Binding var path: [AppRoute]
     @State private var expandedIds: Set<UUID> = []
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                BBDNavHeader(title: "Подбор стратегий", onBack: {
+                BBDNavHeader(title: store.t("Подбор стратегий", "Strategy test"), onBack: {
                     if store.isTesting { store.stopTesting() }
                     dismiss()
                 }) {
@@ -2374,12 +2897,12 @@ private struct StrategyTesterScreen: View {
                             }.joined(separator: "\n")
                             if !summary.isEmpty {
                                 UIPasteboard.general.string = summary
-                                store.showBanner("Результаты скопированы")
+                                store.showBanner(store.t("Результаты скопированы", "Results copied"))
                             }
                         } label: {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 17))
-                                .foregroundStyle(BBDTheme.textPrimary)
+                                .foregroundStyle(pal.textPrimary)
                         }
 
                         Button {
@@ -2387,137 +2910,98 @@ private struct StrategyTesterScreen: View {
                         } label: {
                             Image(systemName: "gearshape.fill")
                                 .font(.system(size: 18))
-                                .foregroundStyle(BBDTheme.textPrimary)
+                                .foregroundStyle(pal.textPrimary)
                         }
                     }
                 }
 
-                // Start / Stop Pill
                 Button {
                     store.toggleTesting()
                 } label: {
-                    Text(store.isTesting ? "ОСТАНОВИТЬ ПРОВЕРКУ" : "НАЧАТЬ ПРОВЕРКУ")
+                    Text(store.isTesting ? store.t("ОСТАНОВИТЬ ПРОВЕРКУ", "STOP TEST") : store.t("НАЧАТЬ ПРОВЕРКУ", "START TEST"))
                         .font(.system(size: 14, weight: .medium))
                         .tracking(0.6)
-                        .foregroundStyle(BBDTheme.bg)
+                        .foregroundStyle(pal.powerIconIdle)
                         .padding(.horizontal, 26)
                         .frame(height: 44)
                         .background(
                             Capsule()
-                                .fill(BBDTheme.accent)
+                                .fill(pal.accent)
                         )
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
 
                 if store.isTesting {
-                    Text("Проверка \(store.testCurrentIndex)/\(store.testTotalCount)")
+                    Text("\(store.t("Проверка", "Checking")) \(store.testCurrentIndex)/\(store.testTotalCount)")
                         .font(.system(size: 14))
                         .monospacedDigit()
-                        .foregroundStyle(BBDTheme.textSecondary)
-                        .padding(.bottom, 12)
+                        .foregroundStyle(pal.textSecondary)
+                        .padding(.bottom, 10)
+                } else if store.testCompletedOnce {
+                    Text(store.t("Проверка завершена", "Test completed"))
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.textSecondary)
+                        .padding(.bottom, 10)
                 }
 
-                if store.isTesting && store.testResults.isEmpty {
-                    // Live domain list while testing current strategy (Screenshot 1)
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(store.liveDomainResults) { item in
-                                HStack {
-                                    Text(item.domain)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(BBDTheme.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text("\(item.successCount)/\(item.totalCount)")
-                                        .font(.system(size: 14))
-                                        .monospacedDigit()
-                                        .foregroundStyle(item.successCount > 0 ? BBDTheme.textPrimary : BBDTheme.textSecondary)
-                                }
-                                .padding(.vertical, 6)
-                            }
-                        }
-                        .padding(16)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(BBDTheme.bgElevated)
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 24)
+                if store.testResults.isEmpty {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Данный раздел предоставляет возможность протестировать работу приложения с помощью набора заранее подготовленных команд.\nВ процессе тестирования система проверяет доступность различных сайтов через прокси, и вы можете наблюдать за ходом выполнения в режиме реального времени.")
+                        Text("Обратите внимание, что результаты тестов могут быть полезны для предварительной оценки работы прокси, однако их успешное прохождение не гарантирует безупречную работу в реальных условиях.")
                     }
-                } else if !store.testResults.isEmpty {
-                    // Strategy Result Cards with Progress Bar + Expandable Details (Screenshots 2 & 4)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.textSecondary)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 26)
+                } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
-                            if store.isTesting && !store.liveDomainResults.isEmpty {
-                                // Show active checking strategy card at top while scanning
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(verbatim: store.activeTestStrategyText)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(BBDTheme.textPrimary)
-                                        .multilineTextAlignment(.leading)
-
-                                    ForEach(store.liveDomainResults) { dom in
-                                        HStack {
-                                            Text(dom.domain)
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(BBDTheme.textSecondary)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            Text("\(dom.successCount)/\(dom.totalCount)")
-                                                .font(.system(size: 13))
-                                                .monospacedDigit()
-                                                .foregroundStyle(BBDTheme.textSecondary)
-                                        }
-                                    }
-                                }
-                                .padding(16)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(BBDTheme.bgElevated)
-                                )
-                            }
-
                             ForEach(store.testResults) { item in
                                 let isExpanded = expandedIds.contains(item.id)
+                                let isActiveCard = store.isTesting && item.index == store.testCurrentIndex
+                                let hasProgress = item.index <= store.testCurrentIndex || store.testCompletedOnce
+
                                 VStack(alignment: .leading, spacing: 12) {
                                     Text(verbatim: item.effectiveStrategy ?? item.strategy)
                                         .font(.system(size: 14))
-                                        .foregroundStyle(BBDTheme.textPrimary)
+                                        .foregroundStyle(pal.textPrimary)
                                         .multilineTextAlignment(.leading)
 
-                                    HStack(spacing: 12) {
-                                        GeometryReader { geo in
-                                            ZStack(alignment: .leading) {
-                                                Capsule()
-                                                    .fill(BBDTheme.track)
-                                                    .frame(height: 4)
-                                                Capsule()
-                                                    .fill(item.successCount > 0 ? BBDTheme.accent : BBDTheme.danger)
-                                                    .frame(
-                                                        width: max(0, geo.size.width * item.progressFraction),
-                                                        height: 4
-                                                    )
+                                    if hasProgress {
+                                        HStack(spacing: 12) {
+                                            GeometryReader { geo in
+                                                ZStack(alignment: .leading) {
+                                                    Capsule()
+                                                        .fill(pal.track)
+                                                        .frame(height: 4)
+                                                    Capsule()
+                                                        .fill(pal.accent)
+                                                        .frame(
+                                                            width: max(0, geo.size.width * item.progressFraction),
+                                                            height: 4
+                                                        )
+                                                        .animation(.easeOut(duration: 0.2), value: item.progressFraction)
+                                                }
                                             }
+                                            .frame(height: 4)
+
+                                            Text("\(item.successCount)/\(item.totalCount)")
+                                                .font(.system(size: 14))
+                                                .monospacedDigit()
+                                                .foregroundStyle(pal.textPrimary)
                                         }
-                                        .frame(height: 4)
 
-                                        Text("\(item.successCount)/\(item.totalCount)")
-                                            .font(.system(size: 14))
-                                            .monospacedDigit()
-                                            .foregroundStyle(BBDTheme.textPrimary)
-                                    }
+                                        if let err = item.errorNote {
+                                            Text(err)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(pal.danger)
+                                        }
 
-                                    if let err = item.errorNote {
-                                        Text(err)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(BBDTheme.danger)
-                                    }
-
-                                    HStack {
                                         Button {
-                                            withAnimation(.easeInOut(duration: 0.18)) {
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                                                 if isExpanded {
                                                     expandedIds.remove(item.id)
                                                 } else {
@@ -2525,53 +3009,57 @@ private struct StrategyTesterScreen: View {
                                                 }
                                             }
                                         } label: {
-                                            HStack(spacing: 6) {
-                                                Text(isExpanded ? "Скрыть детали" : "Показать детали")
+                                            HStack {
+                                                Text(isExpanded ? store.t("Скрыть детали", "Hide details") : store.t("Показать детали", "Show details"))
                                                     .font(.system(size: 14))
-                                                    .foregroundStyle(BBDTheme.accent)
+                                                    .foregroundStyle(pal.accent)
                                                 Spacer()
                                                 Image(systemName: isExpanded ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
                                                     .font(.system(size: 10))
-                                                    .foregroundStyle(BBDTheme.textSecondary)
+                                                    .foregroundStyle(pal.textSecondary)
                                             }
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-                                    }
 
-                                    if isExpanded {
-                                        VStack(spacing: 6) {
-                                            ForEach(item.domainResults) { dom in
-                                                HStack {
-                                                    Text(dom.domain)
-                                                        .font(.system(size: 14))
-                                                        .foregroundStyle(BBDTheme.textSecondary)
-                                                        .lineLimit(1)
-                                                    Spacer()
-                                                    Text("\(dom.successCount)/\(dom.totalCount)")
-                                                        .font(.system(size: 14))
-                                                        .monospacedDigit()
-                                                        .foregroundStyle(BBDTheme.textSecondary)
+                                        if isExpanded {
+                                            VStack(spacing: 6) {
+                                                ForEach(item.domainResults) { dom in
+                                                    HStack {
+                                                        Text(dom.domain)
+                                                            .font(.system(size: 14))
+                                                            .foregroundStyle(pal.textSecondary)
+                                                            .lineLimit(1)
+                                                        Spacer()
+                                                        Text("\(dom.successCount)/\(dom.totalCount)")
+                                                            .font(.system(size: 14))
+                                                            .monospacedDigit()
+                                                            .foregroundStyle(pal.textSecondary)
+                                                    }
                                                 }
                                             }
-                                        }
-                                        .padding(.top, 2)
+                                            .padding(.top, 2)
 
-                                        HStack {
-                                            Spacer()
-                                            Button("Применить") {
-                                                store.applyStrategy(item.effectiveStrategy ?? item.strategy)
+                                            HStack {
+                                                Spacer()
+                                                Button(store.t("Применить", "Apply")) {
+                                                    store.applyStrategy(item.effectiveStrategy ?? item.strategy)
+                                                }
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(pal.accent)
+                                                .padding(.top, 4)
                                             }
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(BBDTheme.accent)
-                                            .padding(.top, 4)
                                         }
                                     }
                                 }
                                 .padding(16)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(BBDTheme.bgElevated)
+                                        .fill(pal.bgElevated)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .strokeBorder(isActiveCard ? pal.accent.opacity(0.45) : .clear, lineWidth: 1)
+                                        )
                                 )
                                 .onTapGesture {
                                     store.applyStrategy(item.effectiveStrategy ?? item.strategy)
@@ -2581,16 +3069,6 @@ private struct StrategyTesterScreen: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 24)
                     }
-                } else {
-                    Spacer()
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Данный раздел предоставляет возможность протестировать работу приложения с помощью набора заранее подготовленных команд.\nВ процессе тестирования система проверяет доступность различных сайтов через прокси, и вы можете наблюдать за ходом выполнения в режиме реального времени.")
-                        Text("Обратите внимание, что результаты тестов могут быть полезны для предварительной оценки работы прокси, однако их успешное прохождение не гарантирует безупречную работу в реальных условиях.")
-                    }
-                    .font(.system(size: 14))
-                    .foregroundStyle(BBDTheme.textSecondary)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 26)
                 }
             }
         }
@@ -2601,12 +3079,13 @@ private struct StrategyTesterScreen: View {
 // MARK: - Tester Settings Screen
 
 private enum TesterFieldDialog: Identifiable {
-    case delay, requests, parallel, timeout, sni, sourceSelect, localEditor
+    case delay, requests, parallel, timeout, sni, sourceSelect, customStrategies
     var id: Int { hashValue }
 }
 
 private struct TesterSettingsScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Binding var path: [AppRoute]
 
@@ -2614,19 +3093,21 @@ private struct TesterSettingsScreen: View {
     @State private var textValue: String = ""
     @State private var showStratsImporter = false
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                BBDNavHeader(title: "Настройки", onBack: { dismiss() })
+                BBDNavHeader(title: store.t("Настройки", "Settings"), onBack: { dismiss() })
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         SettingsRow(
                             icon: nil,
-                            title: "Ожидание между проверками",
-                            subtitle: "\(store.testDelaySec) - Увеличение значения повышает стабильность"
+                            title: store.t("Ожидание между проверками", "Delay between checks"),
+                            subtitle: "\(store.testDelaySec) - \(store.t("Увеличение значения повышает стабильность", "Higher value improves stability"))"
                         ) {
                             textValue = "\(store.testDelaySec)"
                             activeField = .delay
@@ -2634,8 +3115,8 @@ private struct TesterSettingsScreen: View {
 
                         SettingsRow(
                             icon: nil,
-                            title: "Количество запросов к домену",
-                            subtitle: "\(store.testRequestsPerDomain) - Увеличение значения повышает точность, но может снизить стабильность"
+                            title: store.t("Количество запросов к домену", "Requests per domain"),
+                            subtitle: "\(store.testRequestsPerDomain) - \(store.t("Увеличение значения повышает точность, но может снизить стабильность", "Higher value improves accuracy"))"
                         ) {
                             textValue = "\(store.testRequestsPerDomain)"
                             activeField = .requests
@@ -2643,8 +3124,8 @@ private struct TesterSettingsScreen: View {
 
                         SettingsRow(
                             icon: nil,
-                            title: "Максимум параллельных запросов",
-                            subtitle: "\(store.testMaxParallel) - Увеличение значения ускоряет тест, но может снизить стабильность"
+                            title: store.t("Максимум параллельных запросов", "Max parallel requests"),
+                            subtitle: "\(store.testMaxParallel) - \(store.t("Увеличение значения ускоряет тест, но может снизить стабильность", "Higher value speeds up test"))"
                         ) {
                             textValue = "\(store.testMaxParallel)"
                             activeField = .parallel
@@ -2652,8 +3133,8 @@ private struct TesterSettingsScreen: View {
 
                         SettingsRow(
                             icon: nil,
-                            title: "Таймаут ответа домена",
-                            subtitle: "\(store.testTimeoutSec) - Увеличение значения замедляет тест, но повышает стабильность и точность"
+                            title: store.t("Таймаут ответа домена", "Domain timeout"),
+                            subtitle: "\(store.testTimeoutSec) - \(store.t("Увеличение значения замедляет тест, но повышает стабильность и точность", "Higher value improves accuracy"))"
                         ) {
                             textValue = "\(store.testTimeoutSec)"
                             activeField = .timeout
@@ -2661,7 +3142,7 @@ private struct TesterSettingsScreen: View {
 
                         SettingsRow(
                             icon: nil,
-                            title: "SNI фейк пакетов",
+                            title: store.t("SNI фейк пакетов", "Fake packet SNI"),
                             subtitle: store.testFakeSNI
                         ) {
                             textValue = store.testFakeSNI
@@ -2670,29 +3151,36 @@ private struct TesterSettingsScreen: View {
 
                         SettingsRow(
                             icon: nil,
-                            title: "Списки доменов",
-                            subtitle: "Управление списками доменов для тестирования"
+                            title: store.t("Списки доменов", "Domain lists"),
+                            subtitle: store.enabledDomainListNames
                         ) {
                             path.append(.domainLists)
                         }
 
                         SettingsRow(
                             icon: nil,
-                            title: "Источник стратегий",
+                            title: store.t("Источник стратегий", "Strategy source"),
                             subtitle: "\(store.strategySource.rawValue) (\(store.activeSourceStrategies.count))"
                         ) {
                             activeField = .sourceSelect
                         }
 
+                        SettingsToggleRow(
+                            icon: nil,
+                            title: store.t("Свой список стратегий", "Custom strategy list"),
+                            isOn: $store.useCustomTestStrategies
+                        )
+
                         SettingsRow(
                             icon: nil,
-                            title: "Локальный список / файл *.strats",
-                            subtitle: store.strategySource == .local
-                                ? "Стратегий: \(store.activeSourceStrategies.count) (нажмите для редактирования)"
-                                : "Импорт из файла *.strats или буфера обмена"
+                            title: store.t("Список стратегий", "Strategy list"),
+                            subtitle: store.useCustomTestStrategies
+                                ? "\(store.activeSourceStrategies.count) (\(store.t("редактировать / *.strats", "edit / *.strats")))"
+                                : store.t("Не указано", "Not specified"),
+                            disabled: !store.useCustomTestStrategies
                         ) {
-                            textValue = store.localStrategiesText
-                            activeField = .localEditor
+                            textValue = store.customTestStrategiesText
+                            activeField = .customStrategies
                         }
                     }
                     .padding(.top, 8)
@@ -2703,57 +3191,59 @@ private struct TesterSettingsScreen: View {
                 Color.black.opacity(0.55).ignoresSafeArea().onTapGesture { activeField = nil }
                 if field == .sourceSelect {
                     RadioDialogCard(
-                        title: "Источник стратегий",
+                        title: store.t("Источник стратегий", "Strategy source"),
                         options: StrategySource.allCases,
                         selected: store.strategySource,
                         label: { $0.rawValue },
                         onSelect: { src in
                             store.strategySource = src
+                            store.useCustomTestStrategies = false
                             activeField = nil
                         },
                         onCancel: { activeField = nil }
                     )
-                } else if field == .localEditor {
+                } else if field == .customStrategies {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("Локальные стратегии (*.strats)")
+                        Text(store.t("Список стратегий (*.strats)", "Strategy list (*.strats)"))
                             .font(.system(size: 18))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
 
                         HStack(spacing: 14) {
-                            Button("Файл *.strats") {
+                            Button(store.t("Файл *.strats", "*.strats file")) {
                                 showStratsImporter = true
                             }
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(BBDTheme.accent)
+                            .foregroundStyle(pal.accent)
 
-                            Button("Из буфера") {
+                            Button(store.t("Из буфера", "From clipboard")) {
                                 if let clip = UIPasteboard.general.string {
                                     textValue = clip
                                 }
                             }
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(BBDTheme.accent)
+                            .foregroundStyle(pal.accent)
                         }
 
                         TextEditor(text: $textValue)
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
                             .scrollContentBackground(.hidden)
                             .frame(height: 210)
                             .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(BBDTheme.bg))
+                            .background(RoundedRectangle(cornerRadius: 10).fill(pal.bg))
 
                         HStack {
                             Spacer()
-                            Button("Отмена") { activeField = nil }.foregroundStyle(BBDTheme.textSecondary)
-                            Button("Сохранить") {
-                                store.importLocalStrategiesFromText(textValue)
+                            Button(store.t("Отмена", "Cancel")) { activeField = nil }.foregroundStyle(pal.textSecondary)
+                            Button(store.t("Сохранить", "Save")) {
+                                store.customTestStrategiesText = textValue
+                                store.localStrategiesText = textValue
                                 activeField = nil
-                            }.foregroundStyle(BBDTheme.accent)
+                            }.foregroundStyle(pal.accent)
                         }
                     }
                     .padding(20)
-                    .background(RoundedRectangle(cornerRadius: 22).fill(BBDTheme.dialog))
+                    .background(RoundedRectangle(cornerRadius: 22).fill(pal.dialog))
                     .padding(20)
                 } else {
                     TextInputDialogCard(
@@ -2780,10 +3270,11 @@ private struct TesterSettingsScreen: View {
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
                     textValue = text
+                    store.customTestStrategiesText = text
                     store.importLocalStrategiesFromText(text)
                     activeField = nil
                 } else {
-                    store.showBanner("Не удалось прочитать файл")
+                    store.showBanner(store.t("Не удалось прочитать файл", "Failed to read file"))
                 }
             }
         }
@@ -2791,11 +3282,11 @@ private struct TesterSettingsScreen: View {
 
     private func fieldTitle(_ f: TesterFieldDialog) -> String {
         switch f {
-        case .delay: return "Ожидание (сек)"
-        case .requests: return "Запросов к домену"
-        case .parallel: return "Макс. параллельных"
-        case .timeout: return "Таймаут (сек)"
-        case .sni: return "SNI фейк пакетов"
+        case .delay: return store.t("Ожидание (сек)", "Delay (sec)")
+        case .requests: return store.t("Запросов к домену", "Requests per domain")
+        case .parallel: return store.t("Макс. параллельных", "Max parallel")
+        case .timeout: return store.t("Таймаут (сек)", "Timeout (sec)")
+        case .sni: return store.t("SNI фейк пакетов", "Fake SNI")
         default: return ""
         }
     }
@@ -2819,29 +3310,32 @@ private struct TesterSettingsScreen: View {
     }
 }
 
-// MARK: - Domain Lists Screen
+// MARK: - Domain Lists Screen (Exact Android Video 00:39–00:46)
 
 private struct DomainListsScreen: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var showAddDialog = false
     @State private var newName = ""
     @State private var newDomains = ""
 
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
+
     var body: some View {
         ZStack {
-            BBDTheme.bg.ignoresSafeArea()
+            pal.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                BBDNavHeader(title: "Настройки", onBack: { dismiss() }) {
+                BBDNavHeader(title: store.t("Настройки", "Settings"), onBack: { dismiss() }) {
                     Button {
                         store.domainLists = DefaultPresets.domainLists
-                        store.showBanner("Списки доменов обновлены")
+                        store.showBanner(store.t("Списки доменов обновлены", "Domain lists reset"))
                     } label: {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 17))
-                            .foregroundStyle(BBDTheme.textPrimary)
+                            .foregroundStyle(pal.textPrimary)
                     }
                 }
 
@@ -2850,15 +3344,15 @@ private struct DomainListsScreen: View {
                         Button {
                             newName = ""
                             newDomains = ""
-                            showAddDialog = true
+                            withAnimation(.easeInOut(duration: 0.18)) { showAddDialog = true }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Добавить список")
+                                Text(store.t("Добавить список", "Add list"))
                                     .font(.system(size: 17))
-                                    .foregroundStyle(BBDTheme.textPrimary)
-                                Text("Создать пользовательский список доменов для тестирования")
+                                    .foregroundStyle(pal.textPrimary)
+                                Text(store.t("Создать пользовательский список доменов для тестирования", "Create custom domain list for testing"))
                                     .font(.system(size: 13))
-                                    .foregroundStyle(BBDTheme.textSecondary)
+                                    .foregroundStyle(pal.textSecondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 8)
@@ -2875,19 +3369,19 @@ private struct DomainListsScreen: View {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(group.name)
                                             .font(.system(size: 18, weight: .regular))
-                                            .foregroundStyle(BBDTheme.textPrimary)
+                                            .foregroundStyle(pal.textPrimary)
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             ForEach(group.domains.prefix(5), id: \.self) { domain in
                                                 Text(domain)
                                                     .font(.system(size: 14))
-                                                    .foregroundStyle(BBDTheme.textSecondary)
+                                                    .foregroundStyle(pal.textSecondary)
                                                     .multilineTextAlignment(.leading)
                                             }
                                             if group.domains.count > 5 {
                                                 Text("...")
                                                     .font(.system(size: 14))
-                                                    .foregroundStyle(BBDTheme.textSecondary)
+                                                    .foregroundStyle(pal.textSecondary)
                                             }
                                         }
                                     }
@@ -2896,16 +3390,16 @@ private struct DomainListsScreen: View {
 
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(group.isEnabled ? BBDTheme.accent : Color.clear)
+                                            .fill(group.isEnabled ? pal.accent : Color.clear)
                                             .frame(width: 20, height: 20)
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                    .strokeBorder(group.isEnabled ? BBDTheme.accent : BBDTheme.textSecondary, lineWidth: 2)
+                                                    .strokeBorder(group.isEnabled ? pal.accent : pal.textSecondary, lineWidth: 2)
                                             )
                                         if group.isEnabled {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 12, weight: .bold))
-                                                .foregroundStyle(BBDTheme.bg)
+                                                .foregroundStyle(pal.powerIconIdle)
                                         }
                                     }
                                 }
@@ -2913,13 +3407,13 @@ private struct DomainListsScreen: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(BBDTheme.bgElevated)
+                                        .fill(pal.bgElevated)
                                 )
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
                                 if !group.isBuiltIn {
-                                    Button("Удалить список", role: .destructive) {
+                                    Button(store.t("Удалить список", "Delete list"), role: .destructive) {
                                         store.domainLists.removeAll { $0.id == group.id }
                                     }
                                 }
@@ -2933,33 +3427,39 @@ private struct DomainListsScreen: View {
 
             if showAddDialog {
                 Color.black.opacity(0.55).ignoresSafeArea().onTapGesture { showAddDialog = false }
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Новый список доменов")
-                        .font(.system(size: 19))
-                        .foregroundStyle(BBDTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(store.t("Добавить список", "Add list"))
+                        .font(.system(size: 21))
+                        .foregroundStyle(pal.textPrimary)
 
-                    TextField("Название (напр. Gaming)", text: $newName)
-                        .padding(10)
-                        .foregroundStyle(BBDTheme.textPrimary)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(BBDTheme.bg))
+                    VStack(spacing: 4) {
+                        TextField(store.t("Название списка", "List name"), text: $newName)
+                            .foregroundStyle(pal.textPrimary)
+                        Rectangle().fill(pal.accent).frame(height: 1.5)
+                    }
 
-                    TextEditor(text: $newDomains)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(BBDTheme.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 120)
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(BBDTheme.bg))
+                    VStack(alignment: .leading, spacing: 4) {
+                        ZStack(alignment: .topLeading) {
+                            if newDomains.isEmpty {
+                                Text(store.t("Домены, каждый с новой строки", "Domains, one per line"))
+                                    .foregroundStyle(pal.textSecondary)
+                                    .padding(.top, 8)
+                                    .padding(.leading, 4)
+                            }
+                            TextEditor(text: $newDomains)
+                                .font(.system(size: 14))
+                                .foregroundStyle(pal.textPrimary)
+                                .scrollContentBackground(.hidden)
+                                .frame(height: 90)
+                        }
+                        Rectangle().fill(pal.textSecondary.opacity(0.5)).frame(height: 1)
+                    }
 
-                    Text("Домены по одному на строку")
-                        .font(.system(size: 11))
-                        .foregroundStyle(BBDTheme.textSecondary)
-
-                    HStack {
+                    HStack(spacing: 20) {
                         Spacer()
-                        Button("Отмена") { showAddDialog = false }
-                            .foregroundStyle(BBDTheme.textSecondary)
-                        Button("Добавить") {
+                        Button(store.t("Отмена", "Cancel")) { showAddDialog = false }
+                            .foregroundStyle(pal.accent)
+                        Button(store.t("ОК", "OK")) {
                             let parsed = newDomains
                                 .components(separatedBy: .newlines)
                                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2979,12 +3479,13 @@ private struct DomainListsScreen: View {
                                 showAddDialog = false
                             }
                         }
-                        .foregroundStyle(BBDTheme.accent)
+                        .foregroundStyle(pal.accent)
                     }
                 }
-                .padding(20)
-                .background(RoundedRectangle(cornerRadius: 22).fill(BBDTheme.dialog))
-                .padding(20)
+                .padding(24)
+                .background(RoundedRectangle(cornerRadius: 24).fill(pal.dialog))
+                .padding(24)
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
         .navigationBarHidden(true)
@@ -2994,9 +3495,12 @@ private struct DomainListsScreen: View {
 // MARK: - Shared Reusable UI Components
 
 private struct BBDNavHeader<Trailing: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let onBack: () -> Void
     @ViewBuilder var trailing: () -> Trailing
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     init(title: String, onBack: @escaping () -> Void, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
         self.title = title
@@ -3009,7 +3513,7 @@ private struct BBDNavHeader<Trailing: View>: View {
             Button(action: onBack) {
                 Image(systemName: "arrow.left")
                     .font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(BBDTheme.textPrimary)
+                    .foregroundStyle(pal.textPrimary)
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
@@ -3017,7 +3521,7 @@ private struct BBDNavHeader<Trailing: View>: View {
 
             Text(title)
                 .font(.system(size: 21, weight: .regular))
-                .foregroundStyle(BBDTheme.textPrimary)
+                .foregroundStyle(pal.textPrimary)
 
             Spacer()
 
@@ -3026,18 +3530,21 @@ private struct BBDNavHeader<Trailing: View>: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(BBDTheme.bg)
+        .background(pal.bg)
     }
 }
 
 private struct SectionHeader: View {
+    @Environment(\.colorScheme) private var colorScheme
     let title: String
     init(_ title: String) { self.title = title }
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         Text(title)
             .font(.system(size: 13, weight: .regular))
-            .foregroundStyle(BBDTheme.textSecondary)
+            .foregroundStyle(pal.textSecondary)
             .padding(.leading, 68)
             .padding(.top, 12)
             .padding(.bottom, 6)
@@ -3063,17 +3570,20 @@ private struct SettingsRow: View {
 }
 
 private struct SettingsRowContent: View {
+    @Environment(\.colorScheme) private var colorScheme
     let icon: String?
     let title: String
     let subtitle: String?
     var disabled: Bool = false
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         HStack(spacing: 20) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 18))
-                    .foregroundStyle(disabled ? BBDTheme.textMuted : BBDTheme.textSecondary)
+                    .foregroundStyle(disabled ? pal.textMuted : pal.textSecondary)
                     .frame(width: 28)
             } else {
                 Spacer().frame(width: 28)
@@ -3082,13 +3592,13 @@ private struct SettingsRowContent: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(disabled ? BBDTheme.textMuted : BBDTheme.textPrimary)
+                    .foregroundStyle(disabled ? pal.textMuted : pal.textPrimary)
                     .multilineTextAlignment(.leading)
 
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 13))
-                        .foregroundStyle(disabled ? BBDTheme.textMuted : BBDTheme.textSecondary)
+                        .foregroundStyle(disabled ? pal.textMuted : pal.textSecondary)
                         .multilineTextAlignment(.leading)
                 }
             }
@@ -3101,17 +3611,20 @@ private struct SettingsRowContent: View {
 }
 
 private struct SettingsToggleRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let icon: String?
     let title: String
     var subtitle: String? = nil
     @Binding var isOn: Bool
+
+    private var pal: BBDPalette { BBDPalette.forScheme(colorScheme) }
 
     var body: some View {
         HStack(spacing: 20) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 18))
-                    .foregroundStyle(BBDTheme.textSecondary)
+                    .foregroundStyle(pal.textSecondary)
                     .frame(width: 28)
             } else {
                 Spacer().frame(width: 28)
@@ -3120,12 +3633,12 @@ private struct SettingsToggleRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(BBDTheme.textPrimary)
+                    .foregroundStyle(pal.textPrimary)
                     .multilineTextAlignment(.leading)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 13))
-                        .foregroundStyle(BBDTheme.textSecondary)
+                        .foregroundStyle(pal.textSecondary)
                         .multilineTextAlignment(.leading)
                 }
             }
@@ -3134,7 +3647,7 @@ private struct SettingsToggleRow: View {
 
             Toggle("", isOn: $isOn)
                 .labelsHidden()
-                .tint(BBDTheme.accent)
+                .tint(pal.accent)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
