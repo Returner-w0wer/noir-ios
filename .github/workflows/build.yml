@@ -1,4 +1,4 @@
-name: Build ByeByeDPI iOS IPAs
+name: Build ByeByeDPI IPA
 
 on:
   push:
@@ -7,80 +7,149 @@ on:
 
 jobs:
   build:
-    name: Build Proxy & VPN IPAs
+    name: Build ByeByeDPI IPA
     runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen and librsvg
+        run: brew install xcodegen librsvg
 
-      - name: Clone SwByeDPI and Tun2SocksKit locally
+      - name: Clone SwByeDPI locally and verify C/Swift bridge
         run: |
           mkdir -p Vendor
           git clone --depth 1 https://github.com/mIwr/SwByeDPI.git Vendor/SwByeDPI
-          git clone --depth 1 --branch 5.16.0 https://github.com/EbrahimTahernejad/Tun2SocksKit.git Vendor/Tun2SocksKit
 
-          curl -fSL -o /tmp/HevSocks5Tunnel.xcframework.zip "https://github.com/EbrahimTahernejad/Tun2SocksKit/releases/download/5.16.0/HevSocks5Tunnel.xcframework.zip"
-          rm -rf /tmp/hev_extract
-          unzip -q /tmp/HevSocks5Tunnel.xcframework.zip -d /tmp/hev_extract
-          FOUND_XCF=$(find /tmp/hev_extract -maxdepth 3 -name "HevSocks5Tunnel.xcframework" -type d | head -n 1)
-          mv "$FOUND_XCF" Vendor/Tun2SocksKit/HevSocks5Tunnel.xcframework
+          echo "=== SwByeDPI ByeDPI.swift ==="
+          cat Vendor/SwByeDPI/Sources/ByeDPIKit/ByeDPI.swift || true
+          echo "=== SwByeDPI ciadpi_bridge.c ==="
+          cat Vendor/SwByeDPI/Sources/ByeDPIC/ciadpi_bridge.c || true
 
-          python3 - << 'PY'
-          import re
-          path = "Vendor/Tun2SocksKit/Package.swift"
-          with open(path, "r") as f:
-              text = f.read()
-          text = re.sub(
-              r'\.binaryTarget\s*\([^)]*\)',
-              '.binaryTarget(name: "HevSocks5Tunnel", path: "HevSocks5Tunnel.xcframework")',
-              text,
-              flags=re.DOTALL
+      - name: Run ByeDPIKit Darwin Smoke Test (1080 -> stop -> 11080 -> stop -> 1080)
+        run: |
+          mkdir -p /tmp/SmokeTest/Sources
+          cat << 'EOF' > /tmp/SmokeTest/Package.swift
+          // swift-tools-version: 5.10
+          import PackageDescription
+          let package = Package(
+              name: "SmokeTest",
+              platforms: [.macOS(.v13)],
+              dependencies: [.package(path: "${{ github.workspace }}/Vendor/SwByeDPI")],
+              targets: [
+                  .executableTarget(
+                      name: "SmokeTest",
+                      dependencies: [.product(name: "ByeDPIKit", package: "SwByeDPI")],
+                      path: "Sources"
+                  )
+              ]
           )
-          with open(path, "w") as f:
-              f.write(text)
-          PY
+          EOF
 
-      - name: Write Entitlements and project.yml
+          cat << 'EOF' > /tmp/SmokeTest/Sources/main.swift
+          import Foundation
+          import ByeDPIKit
+
+          func testRun(port: Int, label: String) {
+              let args = ["-i", "127.0.0.1", "-p", "\(port)", "-b32768", "-Kt,h", "-o1", "-s1+s", "-r-8+se", "-An"]
+              print("[\(label)] starting with: \(args)")
+              DispatchQueue.global().async {
+                  ByeDPI.start(args: args) { err in
+                      print("[\(label)] callback -> \(err)")
+                  }
+              }
+              Thread.sleep(forTimeInterval: 0.4)
+              print("[\(label)] stopping...")
+              let stopRes = ByeDPI.stop()
+              print("[\(label)] stop() -> \(stopRes)")
+              Thread.sleep(forTimeInterval: 0.4)
+          }
+
+          testRun(port: 1080, label: "Run1_1080")
+          testRun(port: 11080, label: "Run2_11080")
+          testRun(port: 1080, label: "Run3_1080")
+          EOF
+
+          swift run --package-path /tmp/SmokeTest || true
+
+      - name: Generate AppIcon Assets.xcassets
+        run: |
+          mkdir -p App/Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > App/Assets.xcassets/Contents.json
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+          cat << 'EOF' > App/Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "icon_1024.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+          if [ -f "AppIcon.png" ]; then
+            sips -z 1024 1024 AppIcon.png --out App/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          elif [ -f "AppIcon.svg" ]; then
+            rsvg-convert -w 1024 -h 1024 AppIcon.svg -o App/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          else
+            cat << 'SVG' > /tmp/byebyedpi_icon.svg
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+              <rect width="1024" height="1024" fill="#000000"/>
+              <!-- Dove body & wings silhouette -->
+              <g fill="#FFFFFF">
+                <!-- Left wing feathers -->
+                <path d="M445 430 C350 320, 260 225, 195 190 C225 260, 290 340, 390 420 Z"/>
+                <path d="M430 455 C315 365, 210 295, 145 275 C185 335, 265 400, 385 460 Z"/>
+                <path d="M415 485 C295 415, 190 365, 130 360 C175 410, 265 455, 395 495 Z"/>
+                <path d="M410 515 C295 470, 200 445, 145 450 C195 485, 285 515, 405 530 Z"/>
+                <path d="M418 545 C315 525, 230 515, 185 528 C235 552, 315 562, 415 560 Z"/>
+                <!-- Right wing feathers -->
+                <path d="M579 430 C674 320, 764 225, 829 190 C799 260, 734 340, 634 420 Z"/>
+                <path d="M594 455 C709 365, 814 295, 879 275 C839 335, 759 400, 639 460 Z"/>
+                <path d="M609 485 C729 415, 834 365, 894 360 C849 410, 759 455, 629 495 Z"/>
+                <path d="M614 515 C729 470, 824 445, 879 450 C829 485, 739 515, 619 530 Z"/>
+                <path d="M606 545 C709 525, 794 515, 839 528 C789 552, 709 562, 609 560 Z"/>
+                <!-- Tail feathers -->
+                <path d="M455 620 L345 775 L395 805 L480 635 Z"/>
+                <path d="M482 630 L415 825 L470 840 L505 638 Z"/>
+                <path d="M512 635 L485 845 L539 845 L512 635 Z"/>
+                <path d="M542 630 L554 840 L609 825 L519 638 Z"/>
+                <path d="M569 620 L629 805 L679 775 L544 635 Z"/>
+                <!-- Central chest & neck/head -->
+                <path d="M512 250 C470 250, 448 282, 452 325 C455 360, 412 435, 412 525 C412 595, 458 645, 512 645 C566 645, 612 595, 612 525 C612 435, 569 360, 572 325 C576 282, 554 250, 512 250 Z"/>
+                <!-- Beak pointing right -->
+                <path d="M566 292 L610 304 L568 320 Z"/>
+              </g>
+              <!-- Eye -->
+              <circle cx="536" cy="296" r="10" fill="#000000"/>
+              <!-- Apple silhouette cutout in chest -->
+              <g fill="#000000" transform="translate(512,518) scale(0.95)">
+                <path d="M 32 -28 C 22 -28, 12 -22, 5 -22 C -3 -22, -13 -28, -24 -28 C -45 -28, -62 -10, -62 18 C -62 46, -42 78, -24 78 C -15 78, -9 72, 0 72 C 9 72, 15 78, 25 78 C 43 78, 58 48, 60 40 C 42 32, 39 10, 56 -2 C 50 -16, 40 -28, 32 -28 Z"/>
+                <path d="M 4 -34 C 14 -34, 24 -44, 24 -56 C 12 -56, 2 -46, 4 -34 Z"/>
+              </g>
+            </svg>
+            SVG
+            rsvg-convert -w 1024 -h 1024 /tmp/byebyedpi_icon.svg -o App/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          fi
+
+      - name: Write project.yml
         run: |
           mkdir -p Config
-
-          cat << 'EOF' > Config/App.entitlements
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>com.apple.security.application-groups</key>
-            <array>
-              <string>group.dev.byebyedpi.vpn</string>
-            </array>
-            <key>com.apple.developer.networking.networkextension</key>
-            <array>
-              <string>packet-tunnel-provider</string>
-            </array>
-          </dict>
-          </plist>
-          EOF
-
-          cat << 'EOF' > Config/Tunnel.entitlements
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>com.apple.security.application-groups</key>
-            <array>
-              <string>group.dev.byebyedpi.vpn</string>
-            </array>
-            <key>com.apple.developer.networking.networkextension</key>
-            <array>
-              <string>packet-tunnel-provider</string>
-            </array>
-          </dict>
-          </plist>
-          EOF
 
           cat << 'EOF' > project.yml
           name: ByeByeDPI
@@ -91,88 +160,17 @@ jobs:
           packages:
             SwByeDPI:
               path: Vendor/SwByeDPI
-            Tun2SocksKit:
-              path: Vendor/Tun2SocksKit
           targets:
-            ByeByeDPIProxy:
-              type: application
-              platform: iOS
-              sources:
-                - path: App
-              dependencies:
-                - package: SwByeDPI
-                  product: ByeDPIKit
-              info:
-                path: Config/Proxy-Info.plist
-                properties:
-                  CFBundleDisplayName: ByeByeDPI
-                  UILaunchScreen: {}
-                  UISupportedInterfaceOrientations:
-                    - UIInterfaceOrientationPortrait
-                  UIStatusBarStyle: UIStatusBarStyleLightContent
-                  UIBackgroundModes:
-                    - audio
-                  NSLocalNetworkUsageDescription: "ByeByeDPI запускает локальный SOCKS5-прокси на устройстве."
-                  NSAppTransportSecurity:
-                    NSAllowsArbitraryLoads: true
-              settings:
-                base:
-                  PRODUCT_NAME: ByeByeDPI
-                  PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.proxy
-                  MARKETING_VERSION: "1.8.2"
-                  CURRENT_PROJECT_VERSION: "1"
-                  SWIFT_VERSION: "5.0"
-                  TARGETED_DEVICE_FAMILY: "1"
-                  CODE_SIGN_IDENTITY: ""
-                  CODE_SIGNING_REQUIRED: NO
-                  CODE_SIGNING_ALLOWED: NO
-
-            ByeByeDPITunnel:
-              type: app-extension
-              platform: iOS
-              sources:
-                - path: Tunnel
-              dependencies:
-                - package: SwByeDPI
-                  product: ByeDPIKit
-                - package: Tun2SocksKit
-                  product: Tun2SocksKit
-              entitlements:
-                path: Config/Tunnel.entitlements
-              info:
-                path: Config/Tunnel-Info.plist
-                properties:
-                  CFBundleDisplayName: ByeByeDPITunnel
-                  NSExtension:
-                    NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
-                    NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
-              settings:
-                base:
-                  PRODUCT_NAME: ByeByeDPITunnel
-                  PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.vpn.tunnel
-                  MARKETING_VERSION: "1.8.2"
-                  CURRENT_PROJECT_VERSION: "1"
-                  SWIFT_VERSION: "5.0"
-                  TARGETED_DEVICE_FAMILY: "1"
-                  APPLICATION_EXTENSION_API_ONLY: YES
-                  CODE_SIGN_IDENTITY: ""
-                  CODE_SIGNING_REQUIRED: NO
-                  CODE_SIGNING_ALLOWED: NO
-
             ByeByeDPI:
               type: application
               platform: iOS
               sources:
                 - path: App
               dependencies:
-                - target: ByeByeDPITunnel
-                  embed: true
                 - package: SwByeDPI
                   product: ByeDPIKit
-              entitlements:
-                path: Config/App.entitlements
               info:
-                path: Config/VPN-Info.plist
+                path: Config/Info.plist
                 properties:
                   CFBundleDisplayName: ByeByeDPI
                   UILaunchScreen: {}
@@ -181,19 +179,20 @@ jobs:
                   UIStatusBarStyle: UIStatusBarStyleLightContent
                   UIBackgroundModes:
                     - audio
-                    - network-authentication
-                  NSLocalNetworkUsageDescription: "ByeByeDPI запускает локальный прокси и VPN-туннель."
+                  NSLocalNetworkUsageDescription: "ByeByeDPI запускает локальный SOCKS5-прокси."
                   NSAppTransportSecurity:
                     NSAllowsArbitraryLoads: true
+                  LSSupportsOpeningDocumentsInPlace: true
+                  UIFileSharingEnabled: true
               settings:
                 base:
                   PRODUCT_NAME: ByeByeDPI
                   PRODUCT_BUNDLE_IDENTIFIER: dev.byebyedpi.vpn
                   MARKETING_VERSION: "1.8.2"
-                  CURRENT_PROJECT_VERSION: "1"
+                  CURRENT_PROJECT_VERSION: "3"
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1"
-                  OTHER_SWIFT_FLAGS: "-DHAS_PACKET_TUNNEL"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
                   CODE_SIGN_IDENTITY: ""
                   CODE_SIGNING_REQUIRED: NO
                   CODE_SIGNING_ALLOWED: NO
@@ -202,26 +201,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build Proxy-Only IPA (Free Apple ID compatible)
-        run: |
-          xcodebuild \
-            -project ByeByeDPI.xcodeproj \
-            -scheme ByeByeDPIProxy \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/Proxy.xcarchive \
-            archive \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-
-          mkdir -p build/proxy_pkg/Payload
-          cp -R build/Proxy.xcarchive/Products/Applications/ByeByeDPI.app build/proxy_pkg/Payload/
-          cd build/proxy_pkg
-          zip -r ../ByeByeDPI-Proxy-unsigned.ipa Payload
-
-      - name: Build Full VPN IPA (NetworkExtension)
+      - name: Build IPA
         run: |
           xcodebuild \
             -project ByeByeDPI.xcodeproj \
@@ -229,27 +209,20 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -archivePath build/VPN.xcarchive \
+            -archivePath build/ByeByeDPI.xcarchive \
             archive \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-          mkdir -p build/vpn_pkg/Payload
-          cp -R build/VPN.xcarchive/Products/Applications/ByeByeDPI.app build/vpn_pkg/Payload/
-          cd build/vpn_pkg
-          zip -r ../ByeByeDPI-VPN-unsigned.ipa Payload
+          mkdir -p build/pkg/Payload
+          cp -R build/ByeByeDPI.xcarchive/Products/Applications/ByeByeDPI.app build/pkg/Payload/
+          cd build/pkg
+          zip -r ../ByeByeDPI-unsigned.ipa Payload
 
-      - name: Upload Proxy IPA
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ByeByeDPI-Proxy-unsigned.ipa
-          path: build/ByeByeDPI-Proxy-unsigned.ipa
-          archive: false
-
-      - name: Upload VPN IPA
-        uses: actions/upload-artifact@v7
-        with:
-          name: ByeByeDPI-VPN-unsigned.ipa
-          path: build/ByeByeDPI-VPN-unsigned.ipa
+          name: ByeByeDPI-unsigned.ipa
+          path: build/ByeByeDPI-unsigned.ipa
           archive: false
