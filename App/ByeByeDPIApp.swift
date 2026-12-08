@@ -615,7 +615,7 @@ enum CommandLineParser {
         enabledDomains: [String],
         level: SanitizeLevel
     ) -> [String] {
-        var args: [String] = ["-i", listenIP, "-p", String(port)]
+        var args: [String] = ["ciadpi", "-i", listenIP, "-p", String(port)]
 
         if filterMode == .blacklist && !enabledDomains.isEmpty {
             let slds = extractSLDs(from: enabledDomains).joined(separator: " ")
@@ -833,7 +833,7 @@ actor ByeDPIEngine {
                 enabledDomains: enabledDomains,
                 level: .darwinSafeTCP
             )
-            if safeArgs.count > 4 {
+            if safeArgs.count > 5 {
                 log("Retrying with safe TCP args: \(safeArgs.joined(separator: " "))")
                 var secondErr = await tryStartAndVerify(args: safeArgs, host: listenIP, port: port)
                 if let e2 = secondErr, e2.contains("-1") {
